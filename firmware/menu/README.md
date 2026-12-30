@@ -1,11 +1,11 @@
 # Deck menu (Heltec WiFi LoRa 32 V3)
 
 Start menu for the built-in screen, controlled with a Bluetooth LE keyboard: notes, Wi-Fi scan,
-Bluetooth scan, LoRa playground, Snake, and updates over Wi-Fi. Keys: see KEYS.md.
+Bluetooth scan, LoRa playground, Snake, updates over Wi-Fi, and a VPN mode (Tailscale) with an AI chat. Keys: see KEYS.md.
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.5-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.7-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -51,6 +51,35 @@ Radio rules (EU): the chat uses 869.475 MHz, 125 kHz, 14 dBm (25 mW), and never 
 869.40-869.65 MHz allows 10 % (360 seconds). It listens before it sends. Restarting the board resets the counter.
 Outside the EU, other rules apply: change `deckChannel()` in `src/core/lora.h` first.
 
+## VPN (Tailscale)
+Connects the deck to your own Tailscale network with [MicroLink](https://github.com/CamM2325/microlink), an unofficial library
+that is still young. Tailscale Inc. has nothing to do with this project.
+
+1. Save your Wi-Fi in **Update** first. Then open **VPN** and press Enter: the deck restarts into the VPN mode, because
+   Tailscale needs most of the memory. The other apps do not run there.
+2. The first time, a QR code appears. Scan it and log in to Tailscale. No key has to be typed. The deck is called `cyberdeck`.
+3. The screen shows the address in the tailnet, the devices (`direct`, or through a `relay`) and the free memory in KB.
+4. Esc or a long press on PRG restarts into the menu. After a crash or a power loss the deck starts in the menu too.
+
+- The login (node key) is saved on the board **without encryption**: a person with the board can use it. Limit what
+  `cyberdeck` may reach with an access rule in the Tailscale admin console, and remove it there if you lose the board.
+- Subnet routes of your other devices work (private IPv4 networks, up to 3 for each device): `routes` shows them. Nothing is
+  written in the code: Tailscale sends them, and your access rules must allow them. No exit nodes and no names behind a subnet router.
+- `logout` deletes the login from the board. Remove the device in the admin console too.
+- Only the European relay regions (Frankfurt, Amsterdam, Warsaw, Nuremberg, Helsinki) are used: see `idf/patches/ml_slim.h`.
+- In the VPN mode the serial port shows addresses of your devices, and at the first start the login link. Do not share that log.
+
+## AI chat
+Runs inside the VPN mode and opens when the deck is online. It needs a small relay service of your own in your tailnet
+(or behind a subnet router); this repo does not contain one. Try the screen without it: `/relay fake`.
+
+- `/relay ADDRESS:PORT` and `/token TOKEN` are typed once on the deck and saved there. `/relay off` and `/token off` delete them.
+- `POST /ask` with `{"text": "..."}` answers 202 and `{"id": "..."}`. `GET /answer/<id>` answers 202 (not ready) or 200 and
+  `{"text": "..."}`. The token is sent as the header `X-Deck-Token`. The deck asks every 3 seconds, for 60 seconds.
+- Plain HTTP: Tailscale encrypts it up to your device or subnet router, not behind it.
+- The token is saved **without encryption**: a person with the board can read it. It and the chat never go to the serial port.
+- The chat is not saved: it is gone when you go back to the menu.
+
 ## Good to know
 - Notes are saved 3 seconds after the last key, and when you leave the note. Up to 50 notes, 4000 letters each.
 - Notes are not encrypted: a person with the board can read them.
@@ -64,9 +93,11 @@ Outside the EU, other rules apply: change `deckChannel()` in `src/core/lora.h` f
 `src/core` knows nothing about the board: apps draw through `Screen` and ask `Board` for everything.
 For a color display write a new `Screen` class like `src/oled_screen.h`. For a new app, write a class based on
 `App` and add one `deck.add(...)` line in `src/main.cpp`.
-Build: `pio run`, then `./make_bin.sh` (needs esptool). PC test: `test/run.sh`.
+Build (Linux): `idf/get_idf.sh <folder>` once, set the two variables that `idf/build.sh` names, `idf/build.sh <build folder>`,
+then `./make_bin.sh <build folder>`. PC test: `test/run.sh <work folder>`. Since 1.6 the menu is built with ESP-IDF 5.5 and
+Arduino 3.3 as a component, because MicroLink needs it. Licenses of the libraries: THIRD-PARTY-NOTICES.md.
 
-New version for all decks: change `src/core/version.h`, build, try it on a board with USB, then `./make_ota.sh ../../ota`
+New version for all decks: change `src/core/version.h`, build, try it on a board with USB, then `./make_ota.sh <build folder> ../../ota`
 and push. For your own repo, change the address in `src/net.cpp`.
 Versions 1.1 and 1.1.1 still want a signature. The `sig` line in the 1.1.2 file is only for them; later files have
 none, so a deck with 1.1 or 1.1.1 must install 1.1.2 first, or use USB.

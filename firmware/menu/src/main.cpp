@@ -1,21 +1,19 @@
 // Deck: start menu with notes, scanners and Snake for the Heltec WiFi LoRa 32 V3,
 // controlled with a Bluetooth LE keyboard. The LoRa chip is off (in reset) while no LoRa page is open.
 #include <Arduino.h>
-#include <U8g2lib.h>
 #include <WiFi.h>
+#include <esp_log.h>
 #include <esp_wifi.h>
 #include "ble.h"
 #include "lora.h"
 #include "net.h"
+#include "oled.h"
+#include "vpn.h"
 #include "storage.h"
 #include "core/deck.h"
 #include "oled_screen.h"
 
-// Heltec schematic HTIT-WB32LAF_V3.2
-constexpr int PIN_SDA = 17, PIN_SCL = 18, PIN_OLED_RST = 21, PIN_VEXT = 36;   // Vext: LOW = OLED power on
 constexpr int PIN_BUTTON = 0;
-
-static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_SCL, PIN_SDA);
 
 static const char* lockName(wifi_auth_mode_t m) {
   switch (m) {
@@ -40,6 +38,8 @@ class HeltecBoard : public Board {
   void netInstall() override { netStart(true); }
   void netStop() override { ::netStop(); }
   void restart() override { ESP.restart(); }
+  void startVpn() override { netConfirm(); vpnStart(); }      // the menu works, so a fresh update may stay
+  std::string vpnProblem() override { return ::vpnProblem(); }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
   bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
@@ -99,9 +99,9 @@ class HeltecBoard : public Board {
 };
 
 static HeltecBoard board;
-static OledScreen screen(oled.getU8g2());
+static OledScreen screen(&oled);
 static Deck deck(board);
-static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp;
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp;
 static Repeater repeater;
 static bool caps = false;
 
@@ -152,17 +152,16 @@ static void readSerial() {      // type "notes" in a serial monitor to get all n
 void setup() {
   loraHold();
   pinMode(PIN_BUTTON, INPUT_PULLUP);
+  esp_log_level_set("*", ESP_LOG_WARN);                      // the menu itself says what matters
   Serial.begin(115200);
-  pinMode(PIN_VEXT, OUTPUT); digitalWrite(PIN_VEXT, LOW);
-  delay(100);
   Serial.println("\n=== Deck " DECK_VERSION " ===\nCommand: notes (prints all notes)");
-  oled.setBusClock(400000);
-  oled.begin();
+  oledBegin();
   screen.clear(); screen.center(28, "Starting..."); screen.show();
+  if (vpnWanted()) vpnRun(screen);                          // never comes back: leaving it is a restart
   storageBegin();
   netBegin();
   bleBegin();
-  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp);
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp); deck.add(&vpnApp);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
 }

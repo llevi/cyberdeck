@@ -1,6 +1,7 @@
 // Screen on a 1-bit display with the u8g2 library.
 #pragma once
 #include <string.h>
+#include "u8g2.h"
 #include "core/screen.h"
 
 class OledScreen : public Screen {

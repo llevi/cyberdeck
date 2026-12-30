@@ -6,6 +6,8 @@
 #include "u8g2.h"
 #include "../src/core/deck.h"
 #include "../src/core/update.h"
+#include "../src/core/vpn_view.h"
+#include "../src/core/chat.h"
 #include "../src/oled_screen.h"
 #include "../src/storage.h"
 std::string serialOut; FakeSerial Serial; FakeFs LittleFS; uint8_t flashStart[8192];
@@ -27,7 +29,7 @@ struct FakeBoard : Board {
   void netUse(const std::string& s, const std::string& p) override { useName = s; usePass = p; }
   void netForget() override { ni.ssid.clear(); }
   void netCheck() override { checks++; ni.state = NET_JOIN; } void netInstall() override { installs++; ni.state = NET_INSTALL; }
-  void netStop() override { stops++; ni.state = NET_IDLE; } void restart() override { restarts++; }
+  void netStop() override { stops++; ni.state = NET_IDLE; } void restart() override { restarts++; } int vpns = 0; std::string vpnBad; void startVpn() override { vpns++; } std::string vpnProblem() override { return vpnBad; }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
   bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
@@ -63,7 +65,7 @@ struct BigScreen : Screen {
 };
 
 static u8g2_t g; static uint32_t now = 1000;
-static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd;
+static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
 static void shot(const char* name, bool both = true) {
   if (both) { d->draw(big, now); CHECK(big.bad == 0); }
@@ -226,17 +228,67 @@ static void updateAppTest() {
   press(KEY_DOWN); press(KEY_DOWN); press(KEY_END); press(KEY_ENTER); CHECK(upd.page == UpdateApp::FORGET); shot("42-forget"); press(KEY_ESC); CHECK(!b.ni.ssid.empty()); press(KEY_ENTER); press(KEY_ENTER); CHECK(b.ni.ssid.empty());
   menuOpen('7'); press(KEY_DOWN); press(KEY_ENTER); CHECK(b.wifiOn); d->toMenu(); CHECK(!b.wifiOn);
 }
+static void vpnTest() {
+  b.vpns = 0; b.kb.link = LINK_READY; b.ni = NetInfo(); menuOpen('8'); CHECK(d->current() == &vpn); shot("90-vpn-no-wifi"); press(KEY_ENTER); now += 1000; d->tick(now); CHECK(b.vpns == 0);
+  b.ni.ssid = "Otthon-2.4G"; shot("91-vpn"); press(KEY_ENTER, 0, true); now += 1000; d->tick(now); CHECK(b.vpns == 0);
+  press(KEY_ENTER); shot("92-vpn-restart"); press(KEY_ESC); CHECK(d->current() == &vpn && b.vpns == 0); now += 500; d->tick(now); d->tick(now); CHECK(b.vpns == 1);
+  b.vpnBad = "crash: ts started"; menuOpen('8'); shot("93-vpn-crash"); b.vpnBad.clear(); press(KEY_ESC); CHECK(!d->current());
+  VpnView v; auto pic = [&](const char* name) {
+    drawVpn(big, v, now); CHECK(big.bad == 0); drawVpn(*s, v, now); char f[64]; snprintf(f, sizeof f, "out/%s.pgm", name); FILE* o = fopen(f, "wb"); fprintf(o, "P5 128 64 255\n"); uint8_t* p = u8g2_GetBufferPtr(&g);
+    for (int y = 0; y < 64; y++) for (int x = 0; x < 128; x++) fputc(p[y / 8 * 128 + x] >> (y & 7) & 1 ? 255 : 0, o); fclose(o); };
+  v.address = "Joining Wi-Fi"; v.state = "waiting"; v.freeK = 214; v.bigK = 168; v.lowK = 206; pic("94-vpn-joining");
+  v.kb.link = LINK_PASSKEY; v.kb.passkey = 4711; pic("95-vpn-passkey"); v.kb.link = LINK_READY;
+  for (int n : {21, 25, 29, 33, 37, 41}) { v.qrSize = n; v.qr.assign(n * n, false); for (int i = 0; i < n * n; i++) v.qr[i] = i * 7 % 3 == 0; v.state = "log in"; pic("96-vpn-login"); }
+  v.showQr = false; pic("97-vpn-login-status"); v.qrSize = 0;
+  v.online = true; v.state = "online"; v.address = "100.127.255.254"; v.direct = 12; v.relay = 3; v.freeK = 110; v.bigK = 32; v.lowK = 72; pic("98-vpn-online"); v.answer = "200 1234B 250ms"; v.input = "get 100.101.102.103:8000/long/path"; pic("99-vpn-get");
+  v.answer = std::string(90, 'x'); v.address = std::string(60, 'y'); v.input = std::string(160, 'z'); pic("99b-vpn-long");
+}
+static void chatTest() {
+  // the text format
+  CHECK(jsonQuote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\u000ad\""); std::string t;
+  CHECK(jsonFind("{\"text\": \"a\\n\\\"b\\\" \\u00e1\\ud83d\\ude00\"}", "text", t) && t == "a\n\"b\" \xC3\xA1\xF0\x9F\x98\x80");
+  CHECK(jsonFind("{\"x\":\"text\",\"y\":{\"text\":\"no\"},\"z\":[1,\"text\"],\"text\" : \"yes\"}", "text", t) && t == "yes");
+  CHECK(!jsonFind("{\"text\":5}", "text", t) && !jsonFind("", "text", t) && !jsonFind("{\"text\"", "text", t) && !jsonFind("<html>\"text\":\"a\"", "text", t));
+  t.clear(); CHECK(!jsonFind("{\"text\":\"half", "text", t) && t == "half");
+  std::string round = "q\"\\\x01 \xC5\x91 }{"; CHECK(jsonFind("{\"text\":" + jsonQuote(round) + "}", "text", t) && t == round);
+  CHECK(relayAddress("http://10.0.0.5:8080/") == "10.0.0.5:8080" && relayAddress("relay-1.x") == "relay-1.x" && relayAddress("a b").empty() && relayAddress("a\r\nX: y").empty() && relayAddress("").empty() && relayAddress("https://a").empty());
+  CHECK(goodId("aB-9_.") && !goodId("a/b") && !goodId("") && !goodId("a\r\n"));
+  { HttpAnswer h; std::string w = "HTTP/1.1 202 Accepted\r\nCONTENT-length: 5\r\n\r\n12345"; for (size_t i = 0; i < w.size(); i++) CHECK(h.feed(&w[i], 1) == (i + 1 == w.size())); CHECK(h.status == 202 && h.body == "12345"); }
+  { HttpAnswer h; std::string w(20000, 'x'); CHECK(h.feed(w.data(), w.size()) && h.status == 0 && h.raw.size() == HttpAnswer::MAX); }
+  { srand(5); for (int k = 0; k < 20000; k++) { std::string w; for (int i = rand() % 60; i--;) w += "{}[]\"\\:u,tex d8c0\n"[rand() % 19]; jsonFind(w, "text", t); } }
+  // a pretend relay
+  struct Step { std::string bad; int status; std::string body; }; std::vector<Step> plan; std::vector<std::string> heads; std::string sent; uint32_t clock = 0xFFFFF000;      // the clock starts again from 0 during the test
+  auto run = [&](std::vector<Step> p) { plan = p; heads.clear(); size_t i = 0;
+    return askRelay("hi \"x\"", "tok", t, [&](const std::string& h, const std::string& d, HttpAnswer& a) { heads.push_back(h); if (!d.empty()) sent = d; Step s = i < plan.size() ? plan[i++] : plan.back(); a.status = s.status; a.body = s.body; clock += 100; return s.bad; },
+      [&] { return clock; }, [&](uint32_t ms) { clock += ms; }); };
+  Step ok{"", 202, "{\"id\":\"q7\"}"}, wait{"", 202, "{}"};
+  CHECK(run({ok, wait, {"no connection", 0, ""}, {"", 502, ""}, {"", 200, "{\"text\":\"Hello\"}"}}) && t == "Hello" && heads.size() == 5 && sent == "{\"text\":\"hi \\\"x\\\"\"}");
+  CHECK(heads[0] == "POST /ask HTTP/1.0\r\nX-Deck-Token: tok\r\n" && heads[4] == "GET /answer/q7 HTTP/1.0\r\nX-Deck-Token: tok\r\n");
+  CHECK(!run({{"", 401, ""}}) && t.find("token") != std::string::npos && heads.size() == 1); CHECK(!run({{"", 429, ""}}) && t.find("limit") != std::string::npos);
+  CHECK(!run({{"no route", 0, ""}}) && t == "Relay: no route."); CHECK(!run({ok, {"", 404, ""}}) && t.find("lost") != std::string::npos); CHECK(!run({{"", 202, "{\"id\":\"../x\"}"}}) && heads.size() == 1);
+  CHECK(!run({ok, wait}) && t == "No answer, try again." && heads.size() > 18 && heads.size() < 22);
+  // the picture
+  Chat c; std::string in; bool relay = false; auto pic = [&](const char* name) {
+    { Chat other = c; other.draw(big, "", in, relay, now); CHECK(big.bad == 0); } c.draw(*::s, "", in, relay, now); char f[64]; snprintf(f, sizeof f, "out/%s.pgm", name); FILE* o = fopen(f, "wb"); fprintf(o, "P5 128 64 255\n"); uint8_t* p = u8g2_GetBufferPtr(&g);
+    for (int y = 0; y < 64; y++) for (int x = 0; x < 128; x++) fputc(p[y / 8 * 128 + x] >> (y & 7) & 1 ? 255 : 0, o); fclose(o); };
+  pic("9a-chat-no-relay"); relay = true; pic("9b-chat-empty"); in = "/token abcdef"; pic("9c-chat-token"); in.clear();
+  c.thinking = true; c.since = now - 7000; c.add(Chat::ME, "What is the capital of Hungary?"); pic("9d-chat-thinking"); c.thinking = false;
+  c.add(Chat::AI, "The capital of Hungary is Budapest.\n\nIt has about 1.7 million people. The Danube divides it into Buda and Pest. \xC3\x81rv\xC3\xADz!\n"); c.draw(*::s, "", in, relay, now); int first = c.top; pic("9e-chat-answer"); CHECK(first == 2);
+  c.key(KEY_END); pic("9f-chat-answer-end"); CHECK(c.top > first); int end = c.top; c.key(KEY_DOWN); pic("9f-chat-answer-end"); CHECK(c.top == end); c.key(KEY_HOME); pic("9g-chat-top"); CHECK(c.top == 0); CHECK(!c.key(4));
+  c.add(Chat::NOTE, relayProblem(429)); in = std::string(500, 'w'); pic("9h-chat-limit");
+  for (int i = 0; i < 40; i++) c.add(Chat::AI, std::string(i * 131, 'y')); size_t sum = 0; for (auto& m : c.msgs) sum += m.text.size(); CHECK(c.msgs.size() <= 12 && sum <= 6000); pic("9i-chat-full"); c.add(Chat::AI, ""); CHECK(c.msgs.back().text == "(empty)");
+}
 int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
   storageTest(); wrapTest(); updateTest(); buttonTest(); loraCoreTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd}) d->add(a);
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd, (App*)&vpn}) d->add(a);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
   b.kb.link = LINK_READY; b.kb.name = "Mini Keyboard"; b.kb.battery = 85; d->tick(now); CHECK(!d->current()); shot("03-menu");
   // menu keys
-  press(KEY_UP); CHECK(d->menu.sel == 6); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
+  press(KEY_UP); CHECK(d->menu.sel == 7); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
   d->button(Button::CLICK, now); CHECK(d->menu.sel == 1); d->button(Button::DOUBLE, now); CHECK(d->current() == &wifi && b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && !b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && d->menu.sel == 1);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
@@ -305,6 +357,7 @@ int main() {
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }
   CHECK(big.bad == 0);
+  vpnTest(); chatTest();
   Repeater rp; Key k; rp.press(k, 100); CHECK(!rp.due(500) && rp.due(560) && !rp.due(600) && rp.due(640)); rp.check(false); CHECK(!rp.due(9999));
   printf("OK: %d checks, %d snake games, best %d\n", n, games, most);
 }

@@ -2,7 +2,7 @@
 
 | Where | Key | What it does |
 |---|---|---|
-| Menu | Up / Down, Enter, or 1-7 | choose and open |
+| Menu | Up / Down, Enter, or 1-8 | choose and open |
 | Everywhere | Esc | go back |
 | Notes list | Enter / N / D / P | open / new / delete / print all notes to USB |
 | Writing a note | type, arrows, Backspace, Delete, Home, End | edit |
@@ -25,6 +25,16 @@
 | Update | Enter | choose; on the "New version" page: install |
 | Update, password | type, Backspace, Enter | write the password and connect |
 | Update, working | Esc | stop |
+| VPN | Enter | restart into the VPN mode |
+| VPN status | Esc, or hold PRG | restart into the menu |
+| AI chat | text, then Enter | ask the AI |
+| AI chat | Up, Down, PgUp, PgDn, Home, End, or the wheel | scroll |
+| AI chat | Esc | delete the text, then: VPN status |
+| AI chat | `/relay ADDRESS:PORT`, `/token TOKEN`, `/relay fake` | set up; every VPN command works with a `/` |
+| VPN mode | click PRG, or Tab | QR code / status / AI chat |
+| VPN mode | `get HOST:PORT/PATH`, Enter | one web request to a device in your tailnet, to test the connection |
+| VPN mode | `routes`, `routes 2`, Enter | the networks behind your other devices |
+| VPN mode | `logout`, Enter | delete the Tailscale login from the board |
 | Keyboard | F, then Enter | forget the keyboard |
 
 Touchpad: move = arrows, left button = Enter, right button = Esc.

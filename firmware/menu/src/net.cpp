@@ -10,6 +10,8 @@
 
 // From ESP-IDF; an Arduino library has another file with the name of its header.
 extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
+// The deck never opens its own Wi-Fi network, so that part is not in the build. Arduino asks for it anyway and accepts "none".
+extern "C" esp_netif_t* esp_netif_create_default_wifi_ap(void) { return nullptr; }
 
 // The certificate of the server is checked. Who can write to this repo decides what the decks install.
 // "main" must only get tested versions: every deck sees them.
@@ -124,10 +126,10 @@ static const char* installNow() {
   if (!place || esp_ota_begin(place, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) return "can't write";
   mbedtls_sha256_context sha;
   mbedtls_sha256_init(&sha);
-  mbedtls_sha256_starts_ret(&sha, 0);
+  mbedtls_sha256_starts(&sha, 0);
   uint32_t total = 0;
   const char* problem = get(u.file, u.size, [&](uint8_t* d, int n) -> const char* {
-    mbedtls_sha256_update_ret(&sha, d, n);
+    mbedtls_sha256_update(&sha, d, n);
     if (esp_ota_write(ota, d, n) != ESP_OK) return "can't write";
     total += n;
     { Lock l; info.percent = (uint64_t)total * 100 / u.size; }
@@ -135,7 +137,7 @@ static const char* installNow() {
     return nullptr;
   });
   uint8_t sum[32]; char hex[65];
-  mbedtls_sha256_finish_ret(&sha, sum);
+  mbedtls_sha256_finish(&sha, sum);
   mbedtls_sha256_free(&sha);
   for (int i = 0; i < 32; i++) snprintf(hex + 2 * i, 3, "%02x", sum[i]);
   if (!problem && (total != u.size || u.sha256 != hex)) problem = "file is damaged";
@@ -181,6 +183,6 @@ void netForget() {
   Lock l;
   password.clear(); info.ssid.clear();
 }
-void netStart(bool i) { { Lock l; install = i; wanted = busy = true; info.state = NET_JOIN; } xSemaphoreGive(wake); }
+void netStart(bool i) { { Lock l; install = i; busy = true; wanted = true; info.state = NET_JOIN; } xSemaphoreGive(wake); }
 void netStop() { Lock l; wanted = false; stop = true; if (!busy) info.state = NET_IDLE; }
 bool netBusy() { return busy; }

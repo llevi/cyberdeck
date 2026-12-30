@@ -52,6 +52,7 @@ inline std::string ascii(const char* s, size_t limit = 64) {
       case 0xF3: case 0xF6: case 0x151: r = 'o'; break; case 0xD3: case 0xD6: case 0x150: r = 'O'; break;
       case 0xFA: case 0xFC: case 0x171: r = 'u'; break; case 0xDA: case 0xDC: case 0x170: r = 'U'; break;
       case 0x2018: case 0x2019: r = '\''; break; case 0x2013: case 0x2014: r = '-'; break;
+      case 0x201C: case 0x201D: case 0x201E: r = '"'; break; case 0x2022: r = '*'; break; case 0x2026: r = '.'; break; case 0xA0: r = ' '; break; case 0x2192: r = '>'; break;
     }
     o += r;
   }

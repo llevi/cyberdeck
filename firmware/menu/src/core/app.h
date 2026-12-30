@@ -50,6 +50,8 @@ class Board {
   virtual void netInstall() = 0;
   virtual void netStop() = 0;
   virtual void restart() = 0;
+  virtual void startVpn() = 0;                                 // restarts into the VPN mode (vpn.cpp)
+  virtual std::string vpnProblem() = 0;                        // why the last VPN run ended by itself, or empty
   virtual bool storageOk() = 0;
   virtual std::vector<NoteInfo> notes() = 0;
   virtual bool loadNote(int id, std::string& text) = 0;

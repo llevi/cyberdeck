@@ -14,7 +14,7 @@ LoRa NSS 8, RST 12; USB serial (UART0) 43 / 44.
 ## What is in this repo
 | Folder | What it is | Tested on the real board |
 |---|---|---|
-| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update | yes; the LoRa range test (between two boards), the spectrum and "sniff from the spectrum" work; the one-button control (1.3) and "Auto watch" (1.5) not yet |
+| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update, VPN (Tailscale), AI chat | yes: 1.7 starts, VPN, subnet routes and AI chat work; the LoRa range test, the spectrum and "sniff from the spectrum" worked before 1.6; the one-button control (1.3) and "Auto watch" (1.5) not yet |
 | `firmware/ble-test` | Keyboard and touchpad test 1.0 | yes |
 | `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED | yes, both |
 | `ota` | The newest deck menu, for updates over Wi-Fi | see above |
@@ -32,14 +32,16 @@ If Connect fails: hold PRG, press and release RST, release PRG, try again.
 
 | File | Address | Keyboard pairing | Notes |
 |---|---|---|---|
-| `deck-menu-1.5-usb-0x0.bin` | `0x0` | erased | kept |
+| `deck-menu-1.7-usb-0x0.bin` (new board) | `0x0` | erased | kept |
+| `deck-menu-1.7-usb-0xe000.bin` (a board with the deck menu) | `0xe000` | kept | kept |
 | `deck-test-1.0.bin` | `0x0` | erased | not touched |
 | `esp-sdr-esp32s3-uart-921600.bin` | `0x0` | erased | not touched |
 | `esp-sdr-heltec-v3-oled.bin` | `0x0` | erased | not touched |
 
 Compare the result of `sha256sum` with this list:
 
-    83a9db7215392fb1064cbdd3b045d61ecf415e59e80949c3fa1b7b8a774b9785  deck-menu-1.5-usb-0x0.bin
+    9db7d2eae6a6d976a99841485586782b79eac34c68f31d3756bd6a757cfb4d8e  deck-menu-1.7-usb-0x0.bin
+    f0070e67217f100c9f765a0fdc32b7706c5c2f11f7c3c0e37d8f7361cefbdf5f  deck-menu-1.7-usb-0xe000.bin
     368d3030d93d79eae9bd2c77dabb6f42215e6ea0e79dbde7422385c2bb765abd  deck-test-1.0.bin
     b43928f127db851e750e97d2b29596347037ddddcca2e799fec0e538705907a9  esp-sdr-esp32s3-uart-921600.bin
     87632bdb55988d08ab9422d04897899ed072979d65664a98aed686425f9b69eb  esp-sdr-heltec-v3-oled.bin
@@ -55,9 +57,12 @@ PRG button: click = next, double click = open, long press = back.
 - The keyboard test (`ble-test`) writes every pressed key to the USB log. Do not type passwords, and do not put its
   logs in this repo. The deck menu does not log keys.
 - The Wi-Fi and Bluetooth scanners only listen and scan. They do not connect, disturb or attack anything.
-  Only **Update** joins a Wi-Fi network: the one you choose.
+  Only **Update** and the **VPN** join a Wi-Fi network: the one you choose.
+- The Wi-Fi password, the Tailscale login and the token of the AI chat are saved on the board without encryption.
+- The AI chat needs your own relay service. It is not in this repo.
 - LoRa: connect an 868 MHz antenna before you send anything. The chat is not encrypted, and the sniffer does not
   decrypt anything. The settings follow the EU rules for 869.4-869.65 MHz.
 
 ## Licenses
 `firmware/esp-sdr` is GPL-3.0-or-later (from ESP-SDR by ESPARGOS). The other folders have no license yet.
+The deck menu uses open-source libraries: see `firmware/menu/THIRD-PARTY-NOTICES.md`.

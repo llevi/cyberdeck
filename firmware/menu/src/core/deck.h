@@ -7,6 +7,7 @@
 #include "app_lora.h"
 #include "app_snake.h"
 #include "app_update.h"
+#include "app_vpn.h"
 
 class KeyboardApp : public App {
  public:
