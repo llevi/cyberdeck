@@ -25,7 +25,6 @@ class LoraApp : public App {
     home(b); (void)now;
   }
   void end(Board& b) override { b.loraStop(); }
-  void hold(Board&) override { holdPing = true; }                     // for a deck without a keyboard
 
   bool key(Board& b, const Key& k, uint32_t now) override {
     bool enter = k.code == KEY_ENTER && !k.repeat, back = (k.code == KEY_ESC || k.code == KEY_BACK) && !k.repeat;
@@ -35,7 +34,7 @@ class LoraApp : public App {
         if (list.key(k, 5)) return true;
         if (!enter) return false;
         if (list.sel < 2) { target = list.sel ? PING : CHAT; page = canSend ? target : ASK; unread = page == CHAT ? 0 : unread; }
-        else if (list.sel == 2) { page = SNIFFER; heardList = List(); tune(b, now); }
+        else if (list.sel == 2) { page = SNIFFER; heardList = List(); if (k.button) { hopping = true; nextHop = now + HOP; } tune(b, now); }
         else if (list.sel == 3) { page = SPECTRUM; levels.clear(); step = 0; if (!b.loraStart(SNIFF[2])) page = BROKEN; }
         else { page = SETTINGS; settings = List(); }
         return true;
@@ -44,10 +43,11 @@ class LoraApp : public App {
         return true;
       case CHAT:
         if (k.code == KEY_ESC) { if (!k.repeat) page = HOME; return true; }
-        if (k.code == KEY_UP) scroll++;
+        if (k.button && k.code == KEY_DOWN) scroll = scroll < older ? scroll + 1 : 0;   // PRG: older lines, then the newest again
+        else if (k.code == KEY_UP) scroll++;
         else if (k.code == KEY_DOWN) { if (scroll) scroll--; }
         else if (k.code == KEY_BACK) { if (!input.empty()) input.pop_back(); }
-        else if (enter && !k.pad) say(now);
+        else if (enter && !k.pad && !k.button) say(now);
         else if (k.ch >= 32 && k.ch < 127 && !k.ctrl && input.size() < MAX_CHAT) input += k.ch;
         return true;
       case PING:
@@ -71,7 +71,7 @@ class LoraApp : public App {
         hopping = false; tune(b, now);
         return true;
       case DETAIL:
-        if (k.code == KEY_UP) { if (top) top--; } else if (k.code == KEY_DOWN) top++;
+        if (k.code == KEY_UP) { if (top) top--; } else if (k.code == KEY_DOWN) top = k.button && top >= last ? 0 : top + 1;
         else if (back || enter || k.code == KEY_LEFT) page = SNIFFER;
         return true;
       case SPECTRUM:
@@ -98,10 +98,6 @@ class LoraApp : public App {
     if (page == BROKEN) return;
     budget.update(now);
     if (page == SPECTRUM) { sweep(b); return; }
-    if (holdPing) {
-      holdPing = false;
-      if (page == HOME || page == ASK || page == CHAT || page == PING) { if (canSend) wantPing = true; canSend = true; page = PING; }
-    }
     LoraPacket p;
     bool sniffing = page == SNIFFER || page == DETAIL;
     while (b.loraReceive(p)) if (sniffing) listen(p, now); else if (p.good) take(p, now);
@@ -118,7 +114,8 @@ class LoraApp : public App {
     transmit(b, now);
   }
 
-  void draw(Board&, Screen& s, uint32_t now) override {
+  void draw(Board& b, Screen& s, uint32_t now) override {
+    bool typing = b.keyboard().link == LINK_READY;
     int y = s.barH() + 1, r = s.rowH(SMALL), c = s.cols(SMALL) - 1;
     bool blink = now / 500 % 2 == 0;
     switch (page) {
@@ -133,7 +130,7 @@ class LoraApp : public App {
       case ASK:
         s.bar("LoRa", "");
         s.center(y + 2, "868 MHz antenna"); s.center(y + 12, "connected?");
-        s.center(y + 25, "Enter = yes"); s.center(y + 38, "Never send without it!", SMALL);
+        s.center(y + 25, typing ? "Enter = yes" : "Double click = yes"); s.center(y + 38, "Never send without it!", SMALL);
         break;
       case CHAT: {
         s.bar("Chat", budget.left < 3000 ? "wait" : speedName());
@@ -144,6 +141,7 @@ class LoraApp : public App {
           for (auto& w : wrapText(t, c)) if (w.len) rows.push_back(t.substr(w.start, w.len));
         }
         int inputY = s.h() - r - 1, fit = (inputY - 1 - y) / r, extra = (int)rows.size() - fit;
+        older = extra > 0 ? extra : 0;
         if (scroll > extra) scroll = extra;
         if (scroll < 0) scroll = 0;
         int first = extra > 0 ? extra - scroll : 0;
@@ -151,26 +149,27 @@ class LoraApp : public App {
         if (rows.empty()) { s.center(y + r, "Everybody can read this", SMALL); s.center(y + 2 * r, "chat: no secrets!", SMALL); }
         s.fill(0, inputY - 1, s.w(), 1);
         std::string shown = (int)input.size() > c - 2 ? input.substr(input.size() - (c - 2)) : input;
-        s.text(1, inputY + 1, (">" + shown + (blink ? "_" : "")).c_str(), SMALL);
+        s.text(1, inputY + 1, typing || !input.empty() ? (">" + shown + (blink ? "_" : "")).c_str() : "click=older, hold=back", SMALL);
         break;
       }
       case PING:
         s.bar("Range test", autoPing ? "auto" : speedName());
         s.text(1, y, print("Sent %d, answers %d", sent, answers).c_str(), SMALL);
         for (size_t i = 0; i < results.size() && i < (size_t)((s.h() - y) / r - 2); i++) s.text(1, y + (i + 1) * r, results[i].c_str(), SMALL);
-        s.center(s.h() - r, "Enter=ping A=auto C=clear", SMALL);
+        s.center(s.h() - r, typing ? "Enter=ping A=auto C=clear" : "PRG: 2x=ping hold=back", SMALL);
         break;
       case SNIFFER:
         s.bar(tuned.name, hopping ? "auto" : std::to_string(heard.size()));
         if (heard.empty()) {
           s.center(y + 1, radioText().c_str(), SMALL); s.center(y + 13, blink ? "Listening" : "Listening.");
-          s.center(s.h() - 2 * r, "Left/Right = network", SMALL); s.center(s.h() - r, "A=auto S=SF F=channel", SMALL);
+          if (typing) { s.center(s.h() - 2 * r, "Left/Right = network", SMALL); s.center(s.h() - r, "A=auto S=SF F=channel", SMALL); }
           break;
         }
         heardList.draw(s, heard.size(), SMALL, [&](int i) { return pad(heard[i].title, c - 6) + (heard[i].p.good ? " " : "!") + right(heard[i].p.rssi, 4); });
         break;
       case DETAIL: {
         int fit = (s.h() - y) / r, most = (int)lines.size() - fit;
+        last = most > 0 ? most : 0;
         if (top > most) top = most;
         if (top < 0) top = 0;
         s.bar("Packet", print("%us ago", (unsigned)((now - chosen.at) / 1000)));
@@ -221,9 +220,9 @@ class LoraApp : public App {
   std::string reply; uint32_t replyAt = 0;
   List list, settings, heardList;
   Heard chosen;
-  int scroll = 0, top = 0, step = 0, width = 128, sf = 0, channel = 0, round = 0, pingNumber = 0;
+  int scroll = 0, older = 0, top = 0, last = 0, step = 0, width = 128, sf = 0, channel = 0, round = 0, pingNumber = 0;
   uint8_t number = 0;
-  bool wantPing = false, holdPing = false;
+  bool wantPing = false;
   uint32_t pingAt = 0, nextPing = 0, nextHop = 0, tryAt = 0;
 
   const char* speedName() const { return speed == 0 ? "fast" : speed == 2 ? "far" : "normal"; }

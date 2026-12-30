@@ -61,8 +61,8 @@ struct BigScreen : Screen {
 static u8g2_t g; static uint32_t now = 1000;
 static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
-static void shot(const char* name) {
-  d->draw(big, now); CHECK(big.bad == 0);
+static void shot(const char* name, bool both = true) {
+  if (both) { d->draw(big, now); CHECK(big.bad == 0); }
   d->draw(*s, now);
   char f[64]; snprintf(f, sizeof f, "out/%s.pgm", name);
   FILE* o = fopen(f, "wb"); fprintf(o, "P5 128 64 255\n"); uint8_t* p = u8g2_GetBufferPtr(&g);
@@ -140,7 +140,6 @@ static void loraAppTest() {
   press(KEY_ESC); CHECK(lora.page == LoraApp::HOME);
   press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::PING); press(KEY_ENTER); run(lora, b, other, far, 3000); CHECK(lora.sent == 1 && lora.answers == 1);
   press(4, 'a'); run(lora, b, other, far, 31000); CHECK(lora.sent == 4 && lora.answers == 4); run(lora, b, other, far, 21000, false); CHECK(lora.answers == 4); shot("58-ping"); press(KEY_ESC); CHECK(!lora.autoPing);
-  d->buttonHold(); run(lora, b, other, far, 3000); CHECK(lora.page == LoraApp::PING && lora.answers == 5); press(KEY_ESC);
   // sniffer
   press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::SNIFFER && b.cfg.kind == KIND_MESHTASTIC && b.cfg.sync == 0x2B); shot("59-sniffer");
   b.air.push_back({hex("ffffffff78563412efbeadde630800aa0102030405"), -104, -11.5f, true}); d->tick(now); b.air.push_back({"noise", -119, -18, false}); d->tick(now); CHECK(lora.heard.size() == 2 && lora.heard[1].title == "!12345678>all");
@@ -151,8 +150,32 @@ static void loraAppTest() {
   // spectrum, settings, broken radio
   press(KEY_DOWN); press(KEY_ENTER); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); CHECK(lora.page == LoraApp::SPECTRUM); shot("64-spectrum"); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); d->draw(*s, now); shot("64-spectrum"); press(KEY_ESC);
   press(KEY_DOWN); press(KEY_ENTER); shot("65-settings"); press(KEY_ENTER); for (int i = 0; i < 12; i++) press(KEY_BACK, 0); type("Levi deck 12"); CHECK(lora.edit.size() == 10); shot("66-name"); press(KEY_ENTER); press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.speed == 2); press(KEY_ESC); CHECK(b.cfg.sf == 11);
-  d->button(now); CHECK(!d->current() && !b.radio); b.noRadio = true; menuOpen('4'); CHECK(lora.page == LoraApp::BROKEN); shot("67-no-radio"); press(KEY_ESC); CHECK(!d->current()); b.noRadio = false;
+  d->toMenu(); CHECK(!d->current() && !b.radio); b.noRadio = true; menuOpen('4'); CHECK(lora.page == LoraApp::BROKEN); shot("67-no-radio"); press(KEY_ESC); CHECK(!d->current()); b.noRadio = false;
   LoraApp again; again.begin(b, now); CHECK(again.me == "Levi deck " && again.speed == 2 && again.id == other.id && !again.canSend);
+}
+static std::string clicks(std::vector<int> times) {                    // down, up, down, up ... in milliseconds
+  Button x; std::string out; uint32_t t = 0xFFFFFE00u; bool down = false; x.update(false, t);
+  times.push_back(1500);
+  for (int len : times) { for (int i = 0; i < len; i += 5) { t += 5; auto e = x.update(down, t); if (e) out += "?CDL"[e]; } down = !down; }
+  return out;
+}
+static void buttonTest() {
+  CHECK(clicks({50, 80}) == "C" && clicks({50, 80, 150, 80}) == "D" && clicks({50, 80, 500, 80}) == "CC" && clicks({50, 900}) == "L" && clicks({50, 5000}) == "L");
+  CHECK(clicks({50, 80, 150, 900}) == "L" && clicks({50, 80, 150, 80, 150, 80}) == "DC" && clicks({50, 80, 100, 80, 100, 80, 100, 80}) == "DD");
+  CHECK(clicks({50, 10}) == "" && clicks({50, 5, 5, 5, 5, 80, 5, 5}) == "C" && clicks({50, 900, 100, 80}) == "LC" && clicks({50, 80, 280, 80}) == "D");
+}
+static void oneButtonTest() {                                             // the second deck: no keyboard at all
+  auto C = [] { d->button(Button::CLICK, now); now += 400; d->tick(now); }; auto D = [] { d->button(Button::DOUBLE, now); now += 400; d->tick(now); }; auto L = [] { d->button(Button::LONG, now); now += 700; d->tick(now); };
+  d->toMenu(); b.kb.link = LINK_SEARCH; d->tick(now); C(); while (d->menu.sel != 3) C();
+  lora.canSend = false; lora.chat.clear(); D(); CHECK(d->current() == &lora && lora.page == LoraApp::HOME); shot("70-prg-lora");
+  D(); CHECK(lora.page == LoraApp::ASK); shot("71-prg-antenna"); L(); CHECK(lora.page == LoraApp::HOME && !lora.canSend); D(); D(); CHECK(lora.page == LoraApp::CHAT && lora.canSend);
+  for (int i = 0; i < 9; i++) { DeckFrame f; f.type = 'M'; f.from = 7; f.number = i; f.name = "Levi"; f.text = "Message number " + std::to_string(i); b.air.push_back({packFrame(f), -29, 9, true}); } d->tick(now); shot("72-prg-chat", false); auto pic = [] { return std::string((char*)u8g2_GetBufferPtr(&g), 1024); }; std::string newest = pic();
+  D(); CHECK(lora.chat.size() == 9 && lora.input.empty()); for (int i = 0; i < 4; i++) { C(); shot("73-prg-older", false); CHECK(pic() != newest); } C(); d->draw(*s, now); CHECK(pic() == newest); L(); CHECK(lora.page == LoraApp::HOME);
+  C(); D(); CHECK(lora.page == LoraApp::PING); b.sentData.clear(); D(); now += 500; d->tick(now); d->tick(now += 600); CHECK(!b.sentData.empty()); shot("74-prg-ping"); L();
+  C(); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hopping); shot("75-prg-sniffer"); L(); C(); D(); CHECK(lora.page == LoraApp::SPECTRUM); L(); L(); CHECK(!d->current() && !b.radio);
+  LittleFS.files["/n/00099.txt"] = "Line one\nLine two\nLine three"; while (d->menu.sel != 0) C(); D(); C(); D(); CHECK(notes.editing && notes.id == 99); std::string was = notes.text; for (int i = 0; i < 9; i++) { C(); D(); } CHECK(notes.text == was && !notes.dirty); L(); CHECK(!notes.editing && d->current() == &notes); L(); CHECK(!d->current());
+  while (d->menu.sel != 6) C(); b.ni = NetInfo(); b.ni.ssid = "Home"; int installs = b.installs; D(); D(); CHECK(upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; D(); CHECK(b.installs == installs + 1); L(); L(); b.ni = NetInfo(); CHECK(!d->current());
+  b.kb.link = LINK_READY; d->tick(now);
 }
 static void updateTest() {
   int v[3]; CHECK(versionNumbers(DECK_VERSION, v));
@@ -174,16 +197,16 @@ static void updateAppTest() {
   press(KEY_HOME); press(KEY_ENTER); CHECK(b.checks == 2 && upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; b.ni.version = "1.2"; shot("38-found");
   press(KEY_ENTER, 0, true); d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(b.installs == 0); press(KEY_ENTER); CHECK(b.installs == 1); b.ni.percent = 62; shot("39-install");
   press(KEY_ENTER); CHECK(b.installs == 1); b.ni.state = NET_DONE; d->tick(now); shot("40-done"); press(KEY_ESC); CHECK(upd.page == UpdateApp::WORK && b.restarts == 0); now += 2600; d->tick(now); CHECK(b.restarts == 1);
-  d->button(now); b.ni.state = NET_IDLE; menuOpen('7'); press(KEY_ENTER); b.ni.state = NET_ERROR; b.ni.problem = "check the password"; shot("41-error"); press(KEY_ENTER);
-  press(KEY_ENTER); int st = b.stops; d->button(now); CHECK(b.stops == st + 1);                                      // leaving stops the job
+  d->toMenu(); b.ni.state = NET_IDLE; menuOpen('7'); press(KEY_ENTER); b.ni.state = NET_ERROR; b.ni.problem = "check the password"; shot("41-error"); press(KEY_ENTER);
+  press(KEY_ENTER); int st = b.stops; d->toMenu(); CHECK(b.stops == st + 1);                                      // leaving stops the job
   menuOpen('7'); press(KEY_DOWN); press(KEY_ENTER); b.fresh = true; d->tick(now); press(KEY_HOME); press(KEY_ENTER); CHECK(b.useName == "Guest" && b.usePass.empty() && upd.page == UpdateApp::WORK); press(KEY_ESC);
   press(KEY_DOWN); press(KEY_DOWN); press(KEY_END); press(KEY_ENTER); CHECK(upd.page == UpdateApp::FORGET); shot("42-forget"); press(KEY_ESC); CHECK(!b.ni.ssid.empty()); press(KEY_ENTER); press(KEY_ENTER); CHECK(b.ni.ssid.empty());
-  menuOpen('7'); press(KEY_DOWN); press(KEY_ENTER); CHECK(b.wifiOn); d->button(now); CHECK(!b.wifiOn);
+  menuOpen('7'); press(KEY_DOWN); press(KEY_ENTER); CHECK(b.wifiOn); d->toMenu(); CHECK(!b.wifiOn);
 }
 int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
-  storageTest(); wrapTest(); updateTest(); loraCoreTest();
+  storageTest(); wrapTest(); updateTest(); buttonTest(); loraCoreTest();
   for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd}) d->add(a);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
@@ -192,7 +215,7 @@ int main() {
   // menu keys
   press(KEY_UP); CHECK(d->menu.sel == 6); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
-  d->button(now); CHECK(d->menu.sel == 1); d->buttonOpen(now); CHECK(d->current() == &wifi && b.wifiOn); d->button(now); CHECK(!d->current() && !b.wifiOn);
+  d->button(Button::CLICK, now); CHECK(d->menu.sel == 1); d->button(Button::DOUBLE, now); CHECK(d->current() == &wifi && b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && !b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && d->menu.sel == 1);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
   d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); d->pointer(0, 0, 0, 2, now); CHECK(!d->current() && !b.btOn); d->released();
   // notes
@@ -204,7 +227,7 @@ int main() {
   CHECK(LittleFS.files["/n/00001.txt"].size() == 40);
   std::string before = LittleFS.files["/n/00001.txt"];
   press(KEY_ENTER); press(KEY_ENTER, 0, true); press(KEY_ENTER, 0, true); press(KEY_ESC); CHECK(LittleFS.files["/n/00001.txt"] == before);
-  press(KEY_ENTER); type("!"); d->button(now); CHECK(LittleFS.files["/n/00001.txt"] == before + "!");         // PRG saves too
+  press(KEY_ENTER); type("!"); d->toMenu(); CHECK(LittleFS.files["/n/00001.txt"] == before + "!");         // PRG saves too
   press(KEY_ENTER); press(0x11, 'N'); type("Ideas"); press(0x16, 's', false, true); CHECK(!notes.dirty); press(KEY_ESC); shot("06-notes");
   press(0x11, 'n'); type("lost?"); LittleFS.space = 2; press(KEY_ESC); CHECK(notes.message == "NOT SAVED"); LittleFS.space = 1 << 20; shot("07-not-saved");
   press(KEY_HOME); press(KEY_DOWN); press(7, 'd'); shot("08-delete"); press(7, 'd', true); CHECK(notes.confirm); press(KEY_ESC); CHECK(notes.notes.size() == 2);
@@ -241,11 +264,11 @@ int main() {
   CHECK(games > 10 && most > 10 && snake.best == most && storageNumber("snake") == most);
   if (snake.state != SnakeApp::RUN) press(KEY_ENTER);
   b.kb.link = LINK_SEARCH; d->tick(now); CHECK(snake.state == SnakeApp::PAUSE); shot("22-lost-keyboard");
-  d->button(now); CHECK(!d->current()); shot("23-menu-no-keyboard"); b.kb.link = LINK_READY;
+  d->toMenu(); CHECK(!d->current()); shot("23-menu-no-keyboard"); b.kb.link = LINK_READY;
   // keyboard page
-  menuOpen('6'); shot("24-keyboard"); press(9, 'F'); shot("25-forget"); press(9, 'f', true); press(KEY_ESC); CHECK(b.forgot == 0); press(9, 'f'); press(KEY_ENTER); CHECK(b.forgot == 1); d->buttonHold(); CHECK(b.forgot == 2);
+  menuOpen('6'); shot("24-keyboard"); press(9, 'F'); shot("25-forget"); press(9, 'f', true); press(KEY_ESC); CHECK(b.forgot == 0); press(9, 'f'); press(KEY_ENTER); CHECK(b.forgot == 1); press(KEY_ENTER); CHECK(b.forgot == 1 && !kbApp.confirm); d->button(Button::DOUBLE, now); CHECK(b.forgot == 1); d->button(Button::CLICK, now); CHECK(b.forgot == 1); d->button(Button::DOUBLE, now); d->button(Button::DOUBLE, now); CHECK(b.forgot == 2);
   b.kb.link = LINK_FAILED; b.kb.problem = "pairing failed"; shot("26-failed"); b.kb.link = LINK_READY;
-  updateAppTest(); loraAppTest();
+  updateAppTest(); loraAppTest(); oneButtonTest();
   // storage error page
   LittleFS.mountable = false; memcpy(flashStart + 8, "littlefs", 8); storageBegin(); menuOpen('1'); shot("27-storage-error"); press(KEY_ENTER); press(0x11, 'n'); type("abc"); CHECK(!notes.editing);
   // random keys everywhere
@@ -253,7 +276,7 @@ int main() {
   uint8_t some[] = {KEY_ENTER, KEY_ESC, KEY_BACK, KEY_TAB, KEY_SPACE, KEY_HOME, KEY_PGUP, KEY_DEL, KEY_END, KEY_PGDN, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP};
   for (int i = 0; i < 60000; i++) {
     int r = rand() % 20;
-    if (r < 13) press(some[rand() % 14], 0, rand() % 4 == 0); else if (r < 17) press(4, 32 + rand() % 95); else if (r == 17) d->pointer(rand() % 200 - 100, rand() % 200 - 100, rand() % 3 - 1, rand() % 4, now); else if (r == 18) d->button(now); else { b.kb.link = (Link)(rand() % 5); b.ni.state = (NetState)(rand() % 8); b.ni.percent = rand() % 101; b.ni.ssid = rand() % 2 ? "Home" : ""; }
+    if (r < 13) press(some[rand() % 14], 0, rand() % 4 == 0); else if (r < 17) press(4, 32 + rand() % 95); else if (r == 17) d->pointer(rand() % 200 - 100, rand() % 200 - 100, rand() % 3 - 1, rand() % 4, now); else if (r == 18) d->button((Button::Event)(rand() % 4), now); else { b.kb.link = (Link)(rand() % 5); b.ni.state = (NetState)(rand() % 8); b.ni.percent = rand() % 101; b.ni.ssid = rand() % 2 ? "Home" : ""; }
     if (rand() % 8 == 0) b.fresh = true;
     if (rand() % 9 == 0) { std::string x(rand() % 80, 0); for (auto& ch : x) ch = rand(); b.air.push_back({x, -rand() % 130, 1, rand() % 5 > 0}); } b.sentData.clear(); if (rand() % 6 == 0) b.busyTimes = rand() % 3;
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);

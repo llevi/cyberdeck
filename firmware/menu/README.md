@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, and updates over Wi-Fi. Keys: see KEYS.m
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.2-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.3-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -32,8 +32,8 @@ answer the antenna question; before that it only listens. The board must be the 
 - **Chat**: short messages between decks. `(ok)` = another deck received it. Everybody nearby can read it: no secrets.
   Messages arrive only while the LoRa app is open, and are not saved.
 - **Range test**: sends a ping; the other deck answers. `there -71 here -74` = signal in dBm at the other deck and here.
-  A number closer to 0 is stronger. A deck without a keyboard can answer too: choose LoRa with PRG, hold PRG to open it,
-  then hold PRG for 3 seconds to confirm the antenna. Later, hold PRG for 3 seconds to send a ping.
+  A number closer to 0 is stronger.
+  A deck without a keyboard can do this too, see "PRG button" in KEYS.md.
 - **Sniffer**: listens to Meshtastic, MeshCore and LoRaWAN (one channel and SF at a time). It shows only what everybody
   can read: sender, type, counters, public names. It does not decrypt, store or send anything.
 - **Spectrum**: signal strength from 863 to 870 MHz. The number is the strongest frequency (MHz) and its level (dBm).

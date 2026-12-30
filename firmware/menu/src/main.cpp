@@ -131,15 +131,8 @@ static void readKeyboard(uint32_t now) {
 }
 
 static void readButton(uint32_t now) {
-  static uint32_t since = 0; static bool opened = false, held = false;
-  if (digitalRead(PIN_BUTTON) == LOW) {
-    if (!since) { since = now ? now : 1; opened = deck.current() != nullptr; held = false; }
-    if (!opened && now - since > 800) { opened = held = true; deck.buttonOpen(now); }   // in the menu: open
-    if (!held && now - since > 3000) { held = true; deck.buttonHold(); }                // in an app
-  } else if (since) {
-    if (!held && now - since > 30 && now - since < 1500) deck.button(now);
-    since = 0;
-  }
+  static Button button;
+  deck.button(button.update(digitalRead(PIN_BUTTON) == LOW, now), now);
 }
 
 static void readSerial() {      // type "notes" in a serial monitor to get all notes

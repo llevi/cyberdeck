@@ -19,6 +19,7 @@ struct Key {
   bool    ctrl = false;     // Ctrl, Alt or Win is held
   bool    repeat = false;   // the key is held down
   bool    pad = false;      // made from the touchpad
+  bool    button = false;   // made from the PRG button: click = Down, double click = Enter, long press = Esc
 };
 
 struct WifiNet { std::string name; uint8_t id[6] = {0}; int rssi = 0, channel = 0; const char* lock = ""; };
@@ -76,7 +77,6 @@ class App {
   virtual void end(Board&) {}
   virtual bool key(Board&, const Key&, uint32_t) { return false; }  // false: not used, so Esc leaves the app
   virtual void tick(Board&, uint32_t) {}
-  virtual void hold(Board&) {}                                      // PRG button held for 3 seconds
   virtual void draw(Board&, Screen&, uint32_t) = 0;
 };
 

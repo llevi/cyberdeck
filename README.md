@@ -14,7 +14,7 @@ LoRa NSS 8, RST 12; USB serial (UART0) 43 / 44.
 ## What is in this repo
 | Folder | What it is | Tested on the real board |
 |---|---|---|
-| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update | yes, but LoRa (new in 1.2) not yet |
+| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update | yes; the LoRa range test works between two boards, the one-button control (new in 1.3) not yet |
 | `firmware/ble-test` | Keyboard and touchpad test 1.0 | yes |
 | `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED | yes, both |
 | `ota` | The newest deck menu, for updates over Wi-Fi | see above |
@@ -32,21 +32,21 @@ If Connect fails: hold PRG, press and release RST, release PRG, try again.
 
 | File | Address | Keyboard pairing | Notes |
 |---|---|---|---|
-| `deck-menu-1.2-usb-0x0.bin` | `0x0` | erased | kept |
+| `deck-menu-1.3-usb-0x0.bin` | `0x0` | erased | kept |
 | `deck-test-1.0.bin` | `0x0` | erased | not touched |
 | `esp-sdr-esp32s3-uart-921600.bin` | `0x0` | erased | not touched |
 | `esp-sdr-heltec-v3-oled.bin` | `0x0` | erased | not touched |
 
 Compare the result of `sha256sum` with this list:
 
-    d880c13156d3ee84f3b85e3a5cad44e8c2d3eae34fb37c4cc2d9d27dad89644a  deck-menu-1.2-usb-0x0.bin
+    e4bf12b85251fe4fc5f8f20d00f456a497abd4578dc7f9cd4adbaf23cc76b7f9  deck-menu-1.3-usb-0x0.bin
     368d3030d93d79eae9bd2c77dabb6f42215e6ea0e79dbde7422385c2bb765abd  deck-test-1.0.bin
     b43928f127db851e750e97d2b29596347037ddddcca2e799fec0e538705907a9  esp-sdr-esp32s3-uart-921600.bin
     87632bdb55988d08ab9422d04897899ed072979d65664a98aed686425f9b69eb  esp-sdr-heltec-v3-oled.bin
 
 ## Keys
 See [firmware/menu/KEYS.md](firmware/menu/KEYS.md). The short version: arrows and Enter to choose, Esc to go back,
-PRG button = back to the menu.
+PRG button: click = next, double click = open, long press = back.
 
 ## Known limits
 - The CP2102 USB chip really runs at **921600** at most. A request for 1000000 gives garbage.

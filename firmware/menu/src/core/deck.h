@@ -2,6 +2,7 @@
 #pragma once
 #include <stdlib.h>
 #include "app_notes.h"
+#include "button.h"
 #include "app_scan.h"
 #include "app_lora.h"
 #include "app_snake.h"
@@ -13,15 +14,15 @@ class KeyboardApp : public App {
   void begin(Board&, uint32_t) override { confirm = false; }
   bool key(Board& b, const Key& k, uint32_t) override {
     if (k.repeat) return true;
+    if (k.button && k.code == KEY_ENTER && !confirm) { confirm = true; return true; }
     if (confirm) { confirm = false; if (k.code == KEY_ENTER) b.forgetKeyboard(); return true; }
     if ((k.ch | 32) == 'f' || k.code == KEY_DEL) { confirm = true; return true; }
     return false;
   }
-  void hold(Board& b) override { b.forgetKeyboard(); }
   void draw(Board& b, Screen& s, uint32_t now) override {
     KeyboardInfo i = b.keyboard();
     int y = s.barH() + 3, r = s.rowH(NORMAL);
-    if (confirm) { s.bar("Keyboard", ""); s.center(y + r, "Forget it?"); s.center(y + 3 * r, "Enter = yes"); return; }
+    if (confirm) { s.bar("Keyboard", ""); s.center(y + r, "Forget it?"); s.center(y + 3 * r, "Enter = yes"); s.center(y + 4 * r + 1, "(PRG: double click)", SMALL); return; }
     std::string name = i.name.empty() ? "keyboard" : ascii(i.name.c_str(), s.cols(NORMAL));
     switch (i.link) {
       case LINK_READY:
@@ -37,7 +38,7 @@ class KeyboardApp : public App {
         s.center(y, "Turn on keyboard");
         s.center(y + r, i.known ? "and press a key" : "and start pairing");
         if (!i.problem.empty()) s.center(y + 2 * r + 3, i.problem.c_str(), SMALL);
-        s.center(y + 4 * r - 1, "Hold PRG 3s = forget", SMALL);
+        s.center(y + 4 * r - 1, "PRG: hold=menu 2x=forget", SMALL);
     }
   }
   bool confirm = false;
@@ -80,11 +81,17 @@ class Deck {
   }
   void released() { held = 0; ax = ay = 0; }                          // the keyboard went away
   // PRG button: works without a keyboard.
-  void button(uint32_t now) { if (app) toMenu(); else if (!apps.empty()) menu.sel = (menu.sel + 1) % apps.size(); (void)now; }
-  void buttonOpen(uint32_t now) { if (!app && !apps.empty()) open(apps[menu.sel], now); }
-  void buttonHold() { if (app) app->hold(b); }
+  void button(Button::Event e, uint32_t now) {
+    if (e == Button::NONE) return;
+    lost = false;
+    Key k; k.button = true; k.code = e == Button::CLICK ? KEY_DOWN : e == Button::DOUBLE ? KEY_ENTER : KEY_ESC;
+    key(k, now);
+  }
 
   void tick(uint32_t now) {
+    bool ready = b.keyboard().link == LINK_READY;
+    if (ready) lost = false; else if (wasReady) lost = true;
+    wasReady = ready;
     if (untilReady && b.keyboard().link == LINK_READY) toMenu();       // first start: menu as soon as it works
     if (app) app->tick(b, now);
   }
@@ -100,10 +107,10 @@ class Deck {
     }
     if (app) {
       app->draw(b, s, now);
-      if (i.link != LINK_READY && app->name() != std::string("Keyboard")) {  // tell why nothing reacts
+      if (lost && app->name() != std::string("Keyboard")) {  // tell why nothing reacts
         int h = s.rowH(SMALL) + 1;
         s.fill(0, s.h() - h, s.w(), h, INK);
-        s.center(s.h() - h + 1, "No keyboard. PRG = menu", SMALL, PAPER);
+        s.center(s.h() - h + 1, "Keyboard lost. Use PRG", SMALL, PAPER);
       }
       return;
     }
@@ -118,7 +125,7 @@ class Deck {
   Board& b;
   std::vector<App*> apps;
   App* app = nullptr;
-  bool untilReady = false;
+  bool untilReady = false, wasReady = false, lost = false;
   int ax = 0, ay = 0;
   uint32_t lastMove = 0, held = 0;
   void open(App* a, uint32_t now) { app = a; a->begin(b, now); }

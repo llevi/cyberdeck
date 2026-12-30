@@ -4,8 +4,6 @@
 |---|---|---|
 | Menu | Up / Down, Enter, or 1-7 | choose and open |
 | Everywhere | Esc | go back |
-| Everywhere | PRG button (short press) | back to the menu (in the menu: next item) |
-| Menu, no keyboard | hold PRG for 1 second | open the item |
 | Notes list | Enter / N / D / P | open / new / delete / print all notes to USB |
 | Writing a note | type, arrows, Backspace, Delete, Home, End | edit |
 | Writing a note | Esc | save and close |
@@ -19,12 +17,20 @@
 | LoRa sniffer | S / F / C | next SF / next LoRaWAN channel / clear |
 | LoRa sniffer | Up, Down, Enter | choose a packet, show details |
 | LoRa spectrum | Enter | clear the peaks |
-| LoRa, any deck | hold PRG for 3 seconds | first time: antenna is connected; then: ping |
 | Update | Enter | choose; on the "New version" page: install |
 | Update, password | type, Backspace, Enter | write the password and connect |
 | Update, working | Esc | stop |
 | Keyboard | F, then Enter | forget the keyboard |
-| Keyboard, no keyboard | hold PRG for 3 seconds | forget the keyboard |
 
 Touchpad: move = arrows, left button = Enter, right button = Esc.
-No Esc key on your keyboard? Use the right touchpad button or PRG.
+No Esc key on your keyboard? Use the right touchpad button, or hold PRG.
+
+## PRG button (works everywhere, also without a keyboard)
+
+| Press | What it does |
+|---|---|
+| click | next item (in a text: next lines; in the LoRa chat: older messages) |
+| double click | open, or "yes" |
+| long press (more than half a second) | back |
+
+After a click, the deck waits 0.3 seconds for a second click. For two single steps, click slowly.

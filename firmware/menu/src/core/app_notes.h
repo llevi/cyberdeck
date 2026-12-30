@@ -127,14 +127,14 @@ class NotesApp : public App {
       case KEY_LEFT: if (cursor > 0) cursor--; return true;
       case KEY_RIGHT: if (cursor < (int)text.size()) cursor++; return true;
       case KEY_UP: vertical(-1); return true;
-      case KEY_DOWN: vertical(1); return true;
+      case KEY_DOWN: if (k.button && cursor == (int)text.size()) cursor = 0; else vertical(1); return true;   // PRG has no "up"
       case KEY_PGUP: for (int i = 0; i < rows - 1; i++) vertical(-1); return true;
       case KEY_PGDN: for (int i = 0; i < rows - 1; i++) vertical(1); return true;
       case KEY_HOME: cursor = r[rowOf(r)].start; return true;
       case KEY_END: { int i = rowOf(r); cursor = r[i].start + r[i].len; if (rowOf(r) != i && cursor > r[i].start) cursor--; return true; }
       case KEY_BACK: if (cursor > 0) erase(--cursor, now); return true;
       case KEY_DEL: erase(cursor, now); return true;
-      case KEY_ENTER: if (!k.pad) insert('\n', now); return true;       // a tap must not change the text
+      case KEY_ENTER: if (!k.pad && !k.button) insert('\n', now); return true;       // a tap must not change the text
       case KEY_TAB: insert(' ', now); insert(' ', now); return true;
     }
     if (k.ctrl && (k.ch == 's' || k.ch == 'S')) { save(b); return true; }
