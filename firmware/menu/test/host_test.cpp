@@ -1,3 +1,4 @@
+#include <set>
 // Runs on a PC: checks menu, apps and storage, and writes pictures of the screens to out/.
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -43,6 +44,9 @@ struct FakeBoard : Board {
   bool loraReceive(LoraPacket& p) override { if (!radio || air.empty()) return false; p = air[0]; air.erase(air.begin()); return true; }
   int loraSend(const std::string& s) override { if (!radio) return -1; if (busyTimes) { busyTimes--; return 0; } sentData.push_back(s); return 1; }
   bool loraSending() override { return sendingNow; }
+  LoraConfig real = {nullptr, KIND_OTHER, 0, 0, 0, 0, 0, 0}; int probes = 0, falseHits = 0; bool probing = false;      // "real": the network in the room
+  void loraProbe(const LoraConfig& c) override { cfg = c; probes++; probing = true; }
+  int loraProbed() override { if (probes % 3 == 0 && probing) { probing = false; return -1; } if (falseHits && ++falseHits % 40 == 0) return 1; return real.sf && lookalike(cfg, real) && abs((int)(cfg.hz - real.hz)) <= 30000; }
   int loraLevel(uint32_t hz) override { return radio ? flat ? flat : (hz > 869400000 && hz < 869550000 ? -62 : hz > 868050000 && hz < 868200000 ? -95 : -123 + (int)(random() % 5)) : -127; }
   uint32_t random() override { return seed = seed * 1103515245u + 12345u, seed >> 8; }
 };
@@ -102,7 +106,7 @@ static void wrapTest() {
 static std::string hex(const char* h) { std::string o; for (; h[0] && h[1]; h += 2) { char t[3] = {h[0], h[1], 0}; o += (char)strtol(t, nullptr, 16); } return o; }
 static void loraCoreTest() {
   // air times from the Semtech formula, worked out by hand
-  LoraConfig c = SNIFF[3]; CHECK(airTime(c, 51) == 103); c.sf = 12; CHECK(airTime(c, 51) == 2466 && airTime(c, 64) == 2794); c.sf = 9; CHECK(airTime(c, 10) >= 144 && airTime(c, 10) <= 145);
+  LoraConfig c = SNIFF[4]; CHECK(airTime(c, 51) == 103); c.sf = 12; CHECK(airTime(c, 51) == 2466 && airTime(c, 64) == 2794); c.sf = 9; CHECK(airTime(c, 10) >= 144 && airTime(c, 10) <= 145);
   AirBudget a; uint32_t t = 5, used = 0; std::vector<std::pair<uint32_t, uint32_t>> sent; a.update(t);
   for (; t < 3 * 3600000u; t += 37) if (a.take(700, t)) sent.push_back({t, 700});
   for (size_t i = 0, j = 0; j < sent.size(); j++) { used += 700; while (sent[j].first - sent[i].first > 3600000u) { used -= 700; i++; } if (used > 360000) { printf("too much air time\n"); exit(1); } } n++;
@@ -141,15 +145,23 @@ static void loraAppTest() {
   press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::PING); press(KEY_ENTER); run(lora, b, other, far, 3000); CHECK(lora.sent == 1 && lora.answers == 1);
   press(4, 'a'); run(lora, b, other, far, 21000); CHECK(lora.sent == 4 && lora.answers == 4); run(lora, b, other, far, 21000, false); CHECK(lora.answers == 4); shot("58-ping"); press(KEY_ESC); CHECK(!lora.autoPing);
   // sniffer
-  press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::SNIFFER && b.cfg.kind == KIND_MESHTASTIC && b.cfg.sync == 0x2B); shot("59-sniffer");
+  press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::SNIFFER && b.cfg.kind == KIND_DECK && b.cfg.sync == 0x12 && b.cfg.sf == 9); shot("58b-mydecks"); press(9, 's'); CHECK(b.cfg.sf == 11); press(9, 's'); CHECK(b.cfg.sf == 7 && b.cfg.hz == 869475000); { DeckFrame f; f.type = 'M'; f.from = 0xABCD; f.name = "Deck2"; f.text = "Catch me!"; b.air.push_back({packFrame(f), -40, 9, true}); d->tick(now); CHECK(lora.heard[0].title == "Deck2: Catch me!"); shot("58c-caught"); press(9, 'c'); } press(KEY_RIGHT); CHECK(b.cfg.kind == KIND_MESHTASTIC && b.cfg.sync == 0x2B); shot("59-sniffer");
   b.air.push_back({hex("ffffffff78563412efbeadde630800aa0102030405"), -104, -11.5f, true}); d->tick(now); b.air.push_back({"noise", -119, -18, false}); d->tick(now); CHECK(lora.heard.size() == 2 && lora.heard[1].title == "!12345678>all");
-  press(KEY_LEFT); CHECK(b.cfg.kind == KIND_LORAWAN && b.cfg.sync == 0x34); press(9, 'f'); CHECK(b.cfg.hz == 868300000); press(9, 's'); CHECK(b.cfg.sf == 8); b.air.push_back({hex("40F17DBE4900020001954378762B11FF0D"), -97, 3, true}); d->tick(now);
+  press(KEY_LEFT); press(KEY_LEFT); CHECK(b.cfg.kind == KIND_LORAWAN && b.cfg.sync == 0x34); press(9, 'f'); CHECK(b.cfg.hz == 868300000); press(9, 's'); CHECK(b.cfg.sf == 8); b.air.push_back({hex("40F17DBE4900020001954378762B11FF0D"), -97, 3, true}); d->tick(now);
   press(KEY_LEFT); b.air.push_back({hex("1100") + std::string(32, 'Z') + std::string(68, 1) + hex("81") + "Budapest-01", -88, 6, true}); d->tick(now); shot("60-heard");
   press(KEY_ENTER); shot("61-detail"); press(KEY_DOWN); press(KEY_DOWN); press(KEY_DOWN); press(KEY_DOWN); shot("62-hex"); press(KEY_ESC);
-  press(4, 'a'); size_t kinds = 0; uint32_t seen = 0; for (int i = 0; i < 12000; i++) { now += 20; d->tick(now); if (!(seen >> b.cfg.kind & 1)) { seen |= 1 << b.cfg.kind; kinds++; } } CHECK(lora.hopping && kinds == 3 && b.sentData.empty()); shot("63-auto"); press(KEY_ESC); CHECK(b.cfg.kind == KIND_DECK);
+  press(4, 'a'); size_t kinds = 0; uint32_t seen = 0; for (int i = 0; i < 15000; i++) { now += 20; d->tick(now); if (!(seen >> b.cfg.kind & 1)) { seen |= 1 << b.cfg.kind; kinds++; } } CHECK(lora.hopping && kinds == 4 && b.sentData.empty()); shot("63-auto"); press(KEY_ESC); CHECK(b.cfg.kind == KIND_DECK);
   // spectrum, settings, broken radio
   press(KEY_DOWN); press(KEY_ENTER); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); CHECK(lora.page == LoraApp::SPECTRUM); shot("64-spectrum"); auto lit = [] { int c = 0; uint8_t* p = u8g2_GetBufferPtr(&g); for (int x = 0; x < 128; x++) for (int y = 40; y < 55; y++) c += p[y / 8 * 128 + x] >> (y & 7) & 1; return c; }; CHECK(lit() > 200);
-  b.flat = -119; press(KEY_ENTER); for (int i = 0; i < 100; i++) d->tick(now += 12); shot("64b-quiet"); CHECK(lit() > 200); b.flat = -127; press(KEY_ENTER); for (int i = 0; i < 100; i++) d->tick(now += 12); shot("64c-no-data"); b.flat = 0; press(KEY_ESC);
+  b.flat = -119; press(KEY_ENTER); for (int i = 0; i < 100; i++) d->tick(now += 12); shot("64b-quiet"); CHECK(lit() > 200); b.flat = -127; press(KEY_ENTER); for (int i = 0; i < 100; i++) d->tick(now += 12); shot("64c-no-data"); b.flat = 0; press(KEY_ENTER); for (int i = 0; i < 30; i++) d->tick(now += 12);
+  auto wait = [](int ms) { for (int i = 0; i < ms; i += 5) d->tick(now += 5); };
+  d->draw(*s, now); now += 2000; shot("64d-hint"); b.falseHits = 1; press(9, 's'); CHECK(lora.page == LoraApp::SNIFFER && lora.hunting && lora.huntHz > 869350000 && lora.huntHz < 869600000); wait(3000); shot("64e-hunt"); CHECK(!lora.locked && b.probes > 100); b.falseHits = 0;
+  { std::set<std::string> seen; b.real = deckChannel(1); b.real.hz = 869500000; for (int i = 0; i < 200 && !lora.locked; i++) wait(5); CHECK(lora.locked); for (int i = 0; i < 580; i++) { wait(100); if (lora.locked) seen.insert(std::string(b.cfg.name) + std::to_string(b.cfg.sf)); } CHECK(seen.count("My decks9") && seen.count("Meshtastic11") && seen.size() == 2); b.real.sf = 0; wait(5000); CHECK(!lora.locked); wait(61000); }
+  b.real = deckChannel(2); wait(500); CHECK(lora.locked && b.cfg.sf == 11 && b.cfg.kind == KIND_DECK && b.cfg.sync == 0x12); shot("64f-found");
+  { DeckFrame f; f.type = 'P'; f.from = 0xABCD; b.air.push_back({packFrame(f), -40, 9, true}); wait(100); CHECK(lora.heard.size() == 1 && lora.heard[0].title == "ABCD ping"); } shot("64g-packet"); wait(500000); CHECK(lora.locked); wait(110000); CHECK(!lora.locked);
+  press(KEY_ESC); CHECK(lora.page == LoraApp::SPECTRUM && !lora.hunting); for (int i = 0; i < 30; i++) d->tick(now += 12);
+  for (int i = 0; i < 12; i++) press(KEY_LEFT); CHECK(lora.page == LoraApp::SPECTRUM); shot("64h-line"); b.real = SNIFF[4]; b.real.sf = 10; press(9, 's'); CHECK(lora.huntHz > 868000000 && lora.huntHz < 868250000); wait(600); CHECK(lora.locked && b.cfg.kind == KIND_LORAWAN && b.cfg.hz == 868100000 && b.cfg.sf == 10); wait(61000); int k = b.probes; wait(50000); CHECK(!lora.locked && b.probes > k + 1000); wait(15000); CHECK(lora.locked); press(KEY_ESC);
+  press(KEY_ENTER); for (int i = 0; i < 30; i++) d->tick(now += 12); for (int i = 0; i < 40; i++) press(KEY_LEFT); b.real = {nullptr, KIND_OTHER, lora.huntHz, 125000, 8, 5, 0x34, 8}; press(9, 's'); b.real.hz = lora.huntHz + 35000; wait(700); CHECK(lora.locked && b.cfg.kind == KIND_OTHER && b.cfg.sync == 0x12); wait(20100); CHECK(b.cfg.sync == 0x34 && b.cfg.kind == KIND_LORAWAN); wait(20100); CHECK(b.cfg.sync == 0x2B); CHECK(b.sentData.empty()); press(KEY_ESC); b.real.sf = 0; for (int i = 0; i < 30; i++) d->tick(now += 12); press(KEY_ESC);
   press(KEY_DOWN); press(KEY_ENTER); shot("65-settings"); press(KEY_ENTER); for (int i = 0; i < 12; i++) press(KEY_BACK, 0); type("Levi deck 12"); CHECK(lora.edit.size() == 10); shot("66-name"); press(KEY_ENTER); press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.speed == 2); press(KEY_ESC); CHECK(b.cfg.sf == 11);
   d->toMenu(); CHECK(!d->current() && !b.radio); b.noRadio = true; menuOpen('4'); CHECK(lora.page == LoraApp::BROKEN); shot("67-no-radio"); press(KEY_ESC); CHECK(!d->current()); b.noRadio = false;
   LoraApp again; again.begin(b, now); CHECK(again.me == "Levi deck " && again.speed == 2 && again.id == other.id && !again.canSend);
@@ -173,7 +185,7 @@ static void oneButtonTest() {                                             // the
   for (int i = 0; i < 9; i++) { DeckFrame f; f.type = 'M'; f.from = 7; f.number = i; f.name = "Levi"; f.text = "Message number " + std::to_string(i); b.air.push_back({packFrame(f), -29, 9, true}); } d->tick(now); shot("72-prg-chat", false); auto pic = [] { return std::string((char*)u8g2_GetBufferPtr(&g), 1024); }; std::string newest = pic();
   D(); CHECK(lora.chat.size() == 9 && lora.input.empty()); for (int i = 0; i < 4; i++) { C(); shot("73-prg-older", false); CHECK(pic() != newest); } C(); d->draw(*s, now); CHECK(pic() == newest); L(); CHECK(lora.page == LoraApp::HOME);
   C(); D(); CHECK(lora.page == LoraApp::PING); b.sentData.clear(); D(); now += 500; d->tick(now); d->tick(now += 600); CHECK(!b.sentData.empty()); C(); CHECK(lora.autoPing); C(); CHECK(!lora.autoPing); shot("74-prg-ping"); L();
-  C(); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hopping); shot("75-prg-sniffer"); L(); C(); D(); CHECK(lora.page == LoraApp::SPECTRUM); L(); L(); CHECK(!d->current() && !b.radio);
+  C(); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hopping); shot("75-prg-sniffer"); L(); C(); D(); CHECK(lora.page == LoraApp::SPECTRUM); for (int i = 0; i < 20; i++) d->tick(now += 12); C(); for (int i = 0; i < 20; i++) d->tick(now += 12); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hunting); L(); CHECK(lora.page == LoraApp::SPECTRUM); L(); L(); CHECK(!d->current() && !b.radio);
   LittleFS.files["/n/00099.txt"] = "Line one\nLine two\nLine three"; while (d->menu.sel != 0) C(); D(); C(); D(); CHECK(notes.editing && notes.id == 99); std::string was = notes.text; for (int i = 0; i < 9; i++) { C(); D(); } CHECK(notes.text == was && !notes.dirty); L(); CHECK(!notes.editing && d->current() == &notes); L(); CHECK(!d->current());
   while (d->menu.sel != 6) C(); b.ni = NetInfo(); b.ni.ssid = "Home"; int installs = b.installs; D(); D(); CHECK(upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; D(); CHECK(b.installs == installs + 1); L(); L(); b.ni = NetInfo(); CHECK(!d->current());
   b.kb.link = LINK_READY; d->tick(now);
@@ -279,7 +291,7 @@ int main() {
     int r = rand() % 20;
     if (r < 13) press(some[rand() % 14], 0, rand() % 4 == 0); else if (r < 17) press(4, 32 + rand() % 95); else if (r == 17) d->pointer(rand() % 200 - 100, rand() % 200 - 100, rand() % 3 - 1, rand() % 4, now); else if (r == 18) d->button((Button::Event)(rand() % 4), now); else { b.kb.link = (Link)(rand() % 5); b.ni.state = (NetState)(rand() % 8); b.ni.percent = rand() % 101; b.ni.ssid = rand() % 2 ? "Home" : ""; }
     if (rand() % 8 == 0) b.fresh = true;
-    if (rand() % 9 == 0) { std::string x(rand() % 80, 0); for (auto& ch : x) ch = rand(); b.air.push_back({x, -rand() % 130, 1, rand() % 5 > 0}); } b.sentData.clear(); if (rand() % 6 == 0) b.busyTimes = rand() % 3;
+    if (rand() % 9 == 0) { std::string x(rand() % 80, 0); for (auto& ch : x) ch = rand(); b.air.push_back({x, -rand() % 130, 1, rand() % 5 > 0}); } b.sentData.clear(); b.falseHits = 1; if (rand() % 6 == 0) b.busyTimes = rand() % 3;
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }
   CHECK(big.bad == 0);

@@ -34,8 +34,8 @@ class LoraApp : public App {
         if (list.key(k, 5)) return true;
         if (!enter) return false;
         if (list.sel < 2) { target = list.sel ? PING : CHAT; page = canSend ? target : ASK; unread = page == CHAT ? 0 : unread; }
-        else if (list.sel == 2) { page = SNIFFER; heardList = List(); if (k.button) { hopping = true; nextHop = now + HOP; } tune(b, now); }
-        else if (list.sel == 3) { page = SPECTRUM; levels.clear(); step = 0; if (!b.loraStart(SPECTRUM_RADIO)) page = BROKEN; }
+        else if (list.sel == 2) { page = SNIFFER; hunting = false; heardList = List(); if (k.button) { hopping = true; nextHop = now + HOP; } tune(b, now); }
+        else if (list.sel == 3) { levels.clear(); step = 0; marker = -1; spectrum(b); }
         else { page = SETTINGS; settings = List(); }
         return true;
       case ASK:
@@ -58,7 +58,7 @@ class LoraApp : public App {
         return true;
       case SNIFFER:
         if (heardList.key(k, heard.size())) return true;
-        if (back) { home(b); return true; }
+        if (back) { if (hunting) { hunting = false; spectrum(b); } else home(b); return true; }
         if (enter) { if (!heard.empty()) { chosen = heard[heardList.sel]; details(b); page = DETAIL; } return true; }
         if (k.repeat) return true;
         if (k.code == KEY_RIGHT) preset = (preset + 1) % SNIFF_COUNT, sf = channel = 0;
@@ -66,16 +66,20 @@ class LoraApp : public App {
         else if (c == 's') sf++;
         else if (c == 'f') channel++;
         else if (c == 'c') { heard.clear(); return true; }
-        else if (c == 'a') { hopping = !hopping; nextHop = now + HOP; return true; }
+        else if (c == 'a') { hopping = !hopping; nextHop = now + HOP; if (hunting) { hunting = false; tune(b, now); } return true; }
         else return true;
-        hopping = false; tune(b, now);
+        hopping = hunting = false; tune(b, now);
         return true;
       case DETAIL:
         if (k.code == KEY_UP) { if (top) top--; } else if (k.code == KEY_DOWN) top = k.button && top >= last ? 0 : top + 1;
         else if (back || enter || k.code == KEY_LEFT) page = SNIFFER;
         return true;
       case SPECTRUM:
-        if (back) home(b); else if (enter) levels.clear();
+        if (back) home(b);
+        else if (!levels.empty() && ((c == 's' && !k.repeat) || (enter && k.button))) hunt(hzAt(chosenStep()), now);
+        else if (enter || (k.button && k.code == KEY_DOWN)) { levels.clear(); marker = -1; }
+        else if (!levels.empty() && k.code == KEY_LEFT) marker = (chosenStep() + STEPS - 1) % STEPS;
+        else if (!levels.empty() && k.code == KEY_RIGHT) marker = (chosenStep() + 1) % STEPS;
         return true;
       case SETTINGS:
         if (settings.key(k, 2)) return true;
@@ -102,8 +106,10 @@ class LoraApp : public App {
     bool sniffing = page == SNIFFER || page == DETAIL;
     while (b.loraReceive(p)) if (sniffing) listen(p, now); else if (p.good) take(p, now);
     if (sniffing) {
+      if (hunting) { search(b, now); return; }
       if (hopping && page == SNIFFER && (int32_t)(now - nextHop) >= 0) {
-        if (preset == SNIFF_COUNT - 1 && ++round % 6) { sf = round; channel = round / 2; } else { preset = (preset + 1) % SNIFF_COUNT; sf = channel = 0; round = 0; }
+        int rounds = tuned.kind == KIND_LORAWAN ? 6 : tuned.kind == KIND_DECK ? 3 : 1;
+        if (++round < rounds) { sf = round; channel = round / 2; } else { preset = (preset + 1) % SNIFF_COUNT; sf = channel = 0; round = 0; }
         nextHop = now + HOP; tune(b, now);
       }
       return;
@@ -159,7 +165,14 @@ class LoraApp : public App {
         s.center(s.h() - r, typing ? "Enter=ping A=auto C=clear" : "click=auto, 2x=ping", SMALL);
         break;
       case SNIFFER:
-        s.bar(tuned.name, hopping ? "auto" : std::to_string(heard.size()));
+        if (hunting) s.bar(print("Hunt %.2f", huntHz / 1e6), locked ? print("SF%d", tuned.sf) : std::string(1 + now / 300 % 3, '.'));
+        else s.bar(tuned.name, hopping ? "auto" : std::to_string(heard.size()));
+        if (heard.empty() && hunting) {
+          s.center(y + 1, locked ? "Found LoRa chirps!" : now - huntAt > 120000 ? "No LoRa chirps yet" : "Looking for LoRa", SMALL);
+          s.center(y + 13, locked ? (std::string("Waiting") + (blink ? "" : ".")).c_str() : print("SF%d", tuned.sf).c_str());
+          s.center(y + 27, tuned.name, SMALL); s.center(s.h() - r, print("%.3f MHz BW%g", tuned.hz / 1e6, tuned.bandwidth / 1e3).c_str(), SMALL);
+          break;
+        }
         if (heard.empty()) {
           s.center(y + 1, radioText().c_str(), SMALL); s.center(y + 13, blink ? "Listening" : "Listening.");
           if (typing) { s.center(s.h() - 2 * r, "Left/Right = network", SMALL); s.center(s.h() - r, "A=auto S=SF F=channel", SMALL); }
@@ -186,13 +199,15 @@ class LoraApp : public App {
         int noise = sorted[STEPS / 2];
         for (int i = 0; i < STEPS; i++) {
           if (levels[i].peak > levels[best].peak) best = i;
+          if (i == marker) for (int k = y; k < foot; k += 4) s.fill(x0 + i * wide, k, 1, 2);       // dotted line: the chosen place
           int v = height(levels[i].now - noise, high), p = height(levels[i].peak - noise, high);
           s.fill(x0 + i * wide, foot - v, wide, v);
           s.fill(x0 + i * wide, foot - 1 - p, wide, 1, ACCENT);
         }
-        bool data = sorted.back() > -126, found = levels[best].peak >= noise + 10;
+        bool data = sorted.back() > -126, found = marker >= 0 || levels[best].peak >= noise + 10;
+        if (marker >= 0) best = marker;
         s.bar("868 MHz", !data ? "NO DATA" : found ? print("%.2f %d", hzAt(best) / 1e6, levels[best].peak) : "quiet");
-        s.text(0, foot, "863", SMALL); s.center(foot, print("noise %d", noise).c_str(), SMALL); s.text(s.w() - 3 * s.charW(SMALL), foot, "870", SMALL);
+        s.text(0, foot, "863", SMALL); s.center(foot, found && now / 2000 % 2 ? (typing ? "S = sniff" : "2x = sniff") : print("noise %d", noise).c_str(), SMALL); s.text(s.w() - 3 * s.charW(SMALL), foot, "870", SMALL);
         break;
       }
       case SETTINGS:
@@ -208,7 +223,8 @@ class LoraApp : public App {
   }
 
   Page page = HOME, target = HOME;
-  bool canSend = false, autoPing = false, hopping = false;
+  bool canSend = false, autoPing = false, hopping = false, hunting = false, locked = false;
+  uint32_t huntHz = 0;
   int id = 0, speed = 1, sent = 0, answers = 0, unread = 0, preset = 0;
   std::string me, input, edit;
   std::vector<Line> chat;
@@ -221,6 +237,13 @@ class LoraApp : public App {
   static constexpr uint32_t HOP = 10000;
   static constexpr int STEPS = 64;                                     // one every 110 kHz, each 125 kHz wide
   struct Level { int now, peak; };
+  struct Try { LoraConfig radio; uint32_t until; bool rest; };
+  std::vector<Try> tries;
+  static const uint32_t TURN = 20000;
+  size_t at = 0, turn = 0;
+  int hits = 0, marker = -1;
+  bool probing = false;
+  uint32_t huntAt = 0, lockEnd = 0, nextSync = 0;
   struct Out { std::string data; char type; uint8_t number; uint32_t since; };
   std::vector<Level> levels;
   std::vector<Out> out;
@@ -240,10 +263,65 @@ class LoraApp : public App {
   void tune(Board& b, uint32_t) {
     tuned = SNIFF[preset];
     if (tuned.kind == KIND_LORAWAN) tuned.hz += channel % 3 * 200000;
-    tuned.sf = 7 + (tuned.sf - 7 + sf) % 6;
+    if (tuned.kind == KIND_DECK) tuned = deckChannel((speed + sf) % 3), tuned.name = SNIFF[0].name;   // only our three speeds
+    else tuned.sf = 7 + (tuned.sf - 7 + sf) % 6;
     if (!b.loraStart(tuned)) page = BROKEN;
   }
+  void spectrum(Board& b) { page = b.loraStart(SPECTRUM_RADIO) ? SPECTRUM : BROKEN; }
+  int chosenStep() const {
+    if (marker >= 0) return marker;
+    int best = 0;
+    for (int i = 0; i < (int)levels.size(); i++) if (levels[i].peak > levels[best].peak) best = i;
+    return best;
+  }
+  // Hunting: test all likely settings for chirps, very quickly, again and again. When the same setting
+  // shows chirps twice in a row, stay there and wait for whole packets. Settings with the same chirp slope
+  // look the same in this test (SF9 at 125 kHz, SF11 at 250 kHz), so these take turns until a packet comes.
+  void hunt(uint32_t hz, uint32_t now) {
+    page = SNIFFER; hunting = true; locked = hopping = probing = false; huntHz = hz; huntAt = now;
+    tries.clear(); at = hits = 0; heardList = List();
+    for (auto& c : candidatesNear(hz)) for (int s = c.sfFrom; s <= c.sfTo; s += c.sfStep) { Try t{c.radio, 0, false}; t.radio.sf = s; tries.push_back(t); }
+    heard.clear(); tuned = tries[0].radio;
+  }
+  void search(Board& b, uint32_t now) {
+    if (locked) {
+      if ((int32_t)(now - nextSync) >= 0 && (int32_t)(now - lockEnd) < 0) {
+        nextSync = now + TURN;
+        if (tries[at].radio.kind == KIND_OTHER) {                // unknown network: try the usual sync words
+          tuned.sync = tuned.sync == 0x12 ? 0x34 : tuned.sync == 0x34 ? 0x2B : 0x12;
+          tuned.kind = tuned.sync == 0x34 ? KIND_LORAWAN : tuned.sync == 0x2B ? KIND_MESHTASTIC : KIND_OTHER;
+        } else {
+          size_t before = turn;
+          do turn = (turn + 1) % tries.size(); while (!lookalike(tries[turn].radio, tries[at].radio));
+          if (turn == before) return;                             // no lookalikes: just keep listening
+          tuned = tries[turn].radio;
+        }
+        if (!b.loraStart(tuned)) page = BROKEN;
+      }
+      if ((int32_t)(now - lockEnd) < 0) return;
+      locked = false; hits = 0; tries[at].rest = true; tries[at].until = now + 60000; // nothing came: try the others first
+      at = (at + 1) % tries.size();
+    }
+    if (probing) {
+      int r = b.loraProbed();
+      if (r < 0) return;
+      probing = false;
+      if (r && ++hits >= 2) {
+        locked = true; turn = at; lockEnd = now + 3 * TURN; nextSync = now + TURN;
+        if (!b.loraStart(tuned)) page = BROKEN;
+        return;
+      }
+      if (!r) { hits = 0; at = (at + 1) % tries.size(); }
+    }
+    for (size_t i = 0; i < tries.size() && tries[at].rest; i++) {
+      if ((int32_t)(now - tries[at].until) >= 0) tries[at].rest = false; else at = (at + 1) % tries.size();
+    }
+    if (tries[at].rest) return;
+    tuned = tries[at].radio;
+    b.loraProbe(tuned); probing = true;
+  }
   void listen(const LoraPacket& p, uint32_t now) {
+    if (hunting && locked && p.good) { lockEnd = now + 600000; nextSync = lockEnd; }   // the right settings: stay
     std::vector<std::string> unused;
     Heard h{p, p.good ? explain(p.data, tuned.kind, unused) : "damaged", tuned.kind, now, radioText()};
     heard.insert(heard.begin(), h);

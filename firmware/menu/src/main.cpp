@@ -55,6 +55,8 @@ class HeltecBoard : public Board {
   bool loraReceive(LoraPacket& p) override { return ::loraReceive(p); }
   int loraSend(const std::string& d) override { return ::loraSend(d); }
   bool loraSending() override { return ::loraSending(); }
+  void loraProbe(const LoraConfig& c) override { ::loraProbe(c); }
+  int loraProbed() override { return ::loraProbed(); }
   int loraLevel(uint32_t hz) override { return ::loraLevel(hz); }
   uint32_t random() override { return esp_random(); }
 

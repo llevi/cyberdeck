@@ -66,6 +66,8 @@ class Board {
   virtual int  loraSend(const std::string& data) = 0;          // 1 started, 0 channel busy, -1 error
   virtual bool loraSending() = 0;
   virtual int  loraLevel(uint32_t hz) = 0;                     // dBm
+  virtual void loraProbe(const LoraConfig& c) = 0;             // look for chirps with these settings; needs loraStart after it
+  virtual int  loraProbed() = 0;                               // -1 still looking, 0 nothing, 1 chirps
   virtual uint32_t random() = 0;
 };
 

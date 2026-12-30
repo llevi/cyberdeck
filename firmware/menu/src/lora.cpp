@@ -8,7 +8,8 @@ constexpr int POWER = 14;                                                       
 
 static SPIClass bus(HSPI);
 static SX1262 radio = new Module(NSS, DIO1, RST, READY, bus);
-static bool running = false, sending = false, clockOn = false;
+static bool running = false, sending = false, clockOn = false, probing = false;
+static uint32_t probeAt = 0;
 static uint32_t sentAt = 0;
 
 void loraHold() {
@@ -30,19 +31,19 @@ bool loraStart(const LoraConfig& c) {
   if (e == RADIOLIB_ERR_NONE) e = radio.setDio2AsRfSwitch(true);
   if (e == RADIOLIB_ERR_NONE) e = radio.setRxBoostedGainMode(true);
   if (e == RADIOLIB_ERR_NONE) e = radio.startReceive();
-  sending = false;
+  sending = probing = false;
   running = e == RADIOLIB_ERR_NONE;
   if (!running) { Serial.printf("LoRa radio error %d\n", e); loraStop(); }
   return running;
 }
 void loraStop() {
   if (running) { keepClock(false); radio.sleep(false); }
-  running = sending = false;
+  running = sending = probing = false;
   bus.end();
   loraHold();
 }
 bool loraReceive(LoraPacket& p) {
-  if (!running || sending || digitalRead(DIO1) == LOW) return false;
+  if (!running || sending || probing || digitalRead(DIO1) == LOW) return false;
   uint8_t data[256];
   size_t n = radio.getPacketLength();
   if (n > 255) n = 255;
@@ -56,7 +57,7 @@ bool loraReceive(LoraPacket& p) {
   return some;
 }
 int loraSend(const std::string& data) {
-  if (!running || sending) return -1;
+  if (!running || sending || probing) return -1;
   if (digitalRead(DIO1) == HIGH) return 0;               // a packet waits to be read first
   int16_t e = radio.scanChannel();                       // listen before talking
   if (e == RADIOLIB_LORA_DETECTED) { radio.startReceive(); return 0; }
@@ -72,6 +73,22 @@ bool loraSending() {
     sending = false;
   }
   return sending;
+}
+void loraProbe(const LoraConfig& c) {
+  if (!running) return;
+  probing = true; probeAt = millis();
+  keepClock(true);
+  radio.standby();
+  int16_t e = radio.setFrequency(c.hz);
+  if (e == RADIOLIB_ERR_NONE) e = radio.setBandwidth(c.bandwidth);
+  if (e == RADIOLIB_ERR_NONE) e = radio.setSpreadingFactor(c.sf);
+  if (e == RADIOLIB_ERR_NONE) e = radio.startChannelScan();
+  if (e != RADIOLIB_ERR_NONE) Serial.printf("LoRa probe error %d\n", e);
+}
+int loraProbed() {
+  if (!running || !probing) return 0;
+  if (digitalRead(DIO1) == LOW) return millis() - probeAt > 1000 ? 0 : -1;
+  return radio.getChannelScanResult() == RADIOLIB_LORA_DETECTED;
 }
 int loraLevel(uint32_t hz) {
   if (!running) return -127;

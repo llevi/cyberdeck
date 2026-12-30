@@ -7,13 +7,14 @@
 #include <vector>
 #include "screen.h"
 
-enum LoraKind { KIND_DECK, KIND_MESHTASTIC, KIND_MESHCORE, KIND_LORAWAN };
+enum LoraKind { KIND_DECK, KIND_MESHTASTIC, KIND_MESHCORE, KIND_LORAWAN, KIND_OTHER };
 struct LoraConfig { const char* name; LoraKind kind; uint32_t hz, bandwidth; uint8_t sf, cr, sync; uint16_t preamble; };
 struct LoraPacket { std::string data; int rssi = 0; float snr = 0; bool good = true; };
 
 // Our own channel lies inside 869.40-869.65 MHz: 10 % of the time is allowed there in the EU.
 inline LoraConfig deckChannel(int speed) { return {"Deck chat", KIND_DECK, 869475000, 125000, (uint8_t)(speed == 0 ? 7 : speed == 2 ? 11 : 9), 5, 0x12, 8}; }
 static const LoraConfig SNIFF[] = {
+  {"My decks", KIND_DECK, 869475000, 125000, 9, 5, 0x12, 8},
   {"Meshtastic Long", KIND_MESHTASTIC, 869525000, 250000, 11, 5, 0x2B, 16},
   {"Meshtastic Med.", KIND_MESHTASTIC, 869525000, 250000, 9, 5, 0x2B, 16},
   {"MeshCore EU", KIND_MESHCORE, 869618000, 62500, 8, 8, 0x12, 16},
@@ -21,6 +22,28 @@ static const LoraConfig SNIFF[] = {
 };
 static const LoraConfig SPECTRUM_RADIO = {"Spectrum", KIND_DECK, 866500000, 125000, 7, 5, 0x12, 8};
 constexpr int SNIFF_COUNT = sizeof SNIFF / sizeof *SNIFF;
+
+// Do these two have (almost) the same chirp slope? Then the chirp test cannot tell them apart.
+inline bool lookalike(const LoraConfig& a, const LoraConfig& b) {
+  auto slope = [](const LoraConfig& c) { return ((uint64_t)c.bandwidth * c.bandwidth >> c.sf) / 1000; };
+  return slope(a) == slope(b);
+}
+// ---------- hunting: which settings are worth a try near a frequency? ----------
+struct Candidate { LoraConfig radio; uint8_t sfFrom, sfTo, sfStep; };
+inline std::vector<Candidate> candidatesNear(uint32_t hz) {
+  static const Candidate known[] = {
+    {{"My decks", KIND_DECK, 869475000, 125000, 9, 5, 0x12, 8}, 7, 11, 2},
+    {{"Meshtastic", KIND_MESHTASTIC, 869525000, 250000, 11, 5, 0x2B, 16}, 7, 11, 1},
+    {{"MeshCore", KIND_MESHCORE, 869618000, 62500, 8, 8, 0x12, 16}, 7, 8, 1},
+  };
+  static const uint32_t wan[] = {867100000, 867300000, 867500000, 867700000, 867900000, 868100000, 868300000, 868500000};
+  std::vector<Candidate> out;
+  auto close = [&](uint32_t x) { return (x > hz ? x - hz : hz - x) <= 130000; };   // the spectrum is only exact to about 55 kHz
+  for (auto& k : known) if (close(k.radio.hz)) out.push_back(k);
+  for (uint32_t w : wan) if (close(w)) out.push_back({{"LoRaWAN", KIND_LORAWAN, w, 125000, 7, 5, 0x34, 8}, 7, 12, 1});
+  if (out.empty()) for (int d = -40000; d <= 40000; d += 40000) out.push_back({{"LoRa", KIND_OTHER, hz + d, 125000, 7, 5, 0x12, 8}, 7, 12, 1});
+  return out;
+}
 
 // Milliseconds on the air (Semtech formula, with header and CRC).
 inline uint32_t airTime(const LoraConfig& c, int bytes) {
@@ -117,6 +140,7 @@ inline std::string explain(const std::string& d, LoraKind kind, std::vector<std:
     } else lines.push_back(print("Data: %d bytes", (int)(d.size() - r.at)));
     return std::string("MC ") + types[type];
   }
+  if (kind == KIND_OTHER) { lines.push_back("Unknown network"); return print("LoRa, %d bytes", (int)d.size()); }
   static const char* types[] = {"join request", "join accept", "data up", "data down", "data up, ack", "data down, ack", "rejoin", "special"};
   uint32_t type = r.number(1) >> 5;
   if (!r.ok || d.size() < 12) return "unknown";

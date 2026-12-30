@@ -14,9 +14,11 @@
 | LoRa chat | type, Enter / Up, Down / Esc | send / scroll / back |
 | LoRa range test | Enter / A / C | ping / ping every 10 seconds / clear |
 | LoRa sniffer | Left, Right / A | choose the network / change by itself |
-| LoRa sniffer | S / F / C | next SF / next LoRaWAN channel / clear |
+| LoRa sniffer | S / F / C | next SF (My decks: next speed) / next LoRaWAN channel / clear |
 | LoRa sniffer | Up, Down, Enter | choose a packet, show details |
-| LoRa spectrum | Enter | clear the peaks |
+| LoRa spectrum | S | sniff at the highest peak, or at the line |
+| LoRa spectrum | Left, Right | choose another place with the line |
+| LoRa spectrum | Enter | clear the peaks and the line |
 | Update | Enter | choose; on the "New version" page: install |
 | Update, password | type, Backspace, Enter | write the password and connect |
 | Update, working | Esc | stop |
@@ -29,8 +31,8 @@ No Esc key on your keyboard? Use the right touchpad button, or hold PRG.
 
 | Press | What it does |
 |---|---|
-| click | next item (in a text: next lines; LoRa chat: older messages; range test: automatic pings) |
-| double click | open, or "yes" |
+| click | next item (in a text: next lines; LoRa chat: older messages; range test: automatic pings; spectrum: clear) |
+| double click | open, or "yes" (spectrum: sniff at the highest peak) |
 | long press (more than half a second) | back |
 
 After a click, the deck waits 0.3 seconds for a second click. For two single steps, click slowly.
