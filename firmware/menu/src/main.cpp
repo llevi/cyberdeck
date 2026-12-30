@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include "ble.h"
+#include "net.h"
 #include "storage.h"
 #include "core/deck.h"
 #include "oled_screen.h"
@@ -31,6 +32,13 @@ class HeltecBoard : public Board {
   void forgetKeyboard() override { bleForget(); }
   void btScan(bool on) override { bleScan(on); }
   void btList(std::vector<BtDevice>& l) override { bleList(l); }
+  NetInfo net() override { return netInfo(); }
+  void netUse(const std::string& s, const std::string& p) override { ::netUse(s, p); }
+  void netForget() override { ::netForget(); }
+  void netCheck() override { netStart(false); }
+  void netInstall() override { netStart(true); }
+  void netStop() override { ::netStop(); }
+  void restart() override { ESP.restart(); }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
   bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
@@ -44,11 +52,11 @@ class HeltecBoard : public Board {
   // Scan again and again while the list is open. Never joins a network.
   void wifiScan(bool on) override {
     active = on; running = false; failures = 0; next = millis();
-    if (on) { WiFi.persistent(false); WiFi.mode(WIFI_STA); }
-    else { esp_wifi_scan_stop(); WiFi.scanDelete(); WiFi.mode(WIFI_OFF); }
+    if (!on && radio) { esp_wifi_scan_stop(); WiFi.scanDelete(); WiFi.mode(WIFI_OFF); radio = false; }
   }
   bool wifiResult(std::vector<WifiNet>& list) override {
-    if (!active) return false;
+    if (!active || (!radio && netBusy())) return false;                 // an update job may still be ending
+    if (!radio) { WiFi.persistent(false); WiFi.mode(WIFI_STA); radio = true; }
     if (!running) {
       if ((int32_t)(millis() - next) >= 0) {
         running = WiFi.scanNetworks(true, true, false, 300) == WIFI_SCAN_RUNNING;
@@ -74,7 +82,7 @@ class HeltecBoard : public Board {
   bool wifiFailed() override { return failures >= 3; }
 
  private:
-  bool active = false, running = false;
+  bool active = false, running = false, radio = false;
   int failures = 0;
   uint32_t next = 0;
 };
@@ -82,7 +90,7 @@ class HeltecBoard : public Board {
 static HeltecBoard board;
 static OledScreen screen(oled.getU8g2());
 static Deck deck(board);
-static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp;
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp;
 static Repeater repeater;
 static bool caps = false;
 
@@ -144,13 +152,14 @@ void setup() {
   Serial.begin(115200);
   pinMode(PIN_VEXT, OUTPUT); digitalWrite(PIN_VEXT, LOW);
   delay(100);
-  Serial.println("\n=== Deck 1.0 ===\nCommand: notes (prints all notes)");
+  Serial.println("\n=== Deck " DECK_VERSION " ===\nCommand: notes (prints all notes)");
   oled.setBusClock(400000);
   oled.begin();
   screen.clear(); screen.center(28, "Starting..."); screen.show();
   storageBegin();
+  netBegin();
   bleBegin();
-  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&snakeApp); deck.add(&keyboardApp);
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
 }
@@ -162,6 +171,8 @@ void loop() {
   readButton(now);
   readSerial();
   deck.tick(now);
+  static bool confirmed = false;
+  if (!confirmed && now > 15000) { confirmed = true; netConfirm(); }   // before that, a restart brings the old version back
   if (now - lastDraw >= 40) {
     lastDraw = now;
     deck.draw(screen, now);

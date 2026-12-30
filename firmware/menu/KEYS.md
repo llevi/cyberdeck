@@ -1,8 +1,8 @@
-# Deck 1.0: keys
+# Deck: keys
 
 | Where | Key | What it does |
 |---|---|---|
-| Menu | Up / Down, Enter, or 1-5 | choose and open |
+| Menu | Up / Down, Enter, or 1-6 | choose and open |
 | Everywhere | Esc | go back |
 | Everywhere | PRG button (short press) | back to the menu (in the menu: next item) |
 | Menu, no keyboard | hold PRG for 1 second | open the item |
@@ -13,6 +13,9 @@
 | Wi-Fi, Bluetooth | Up / Down, Enter | choose, show details |
 | Snake | arrows or WASD | move |
 | Snake | Enter or Space | start, pause |
+| Update | Enter | choose; on the "New version" page: install |
+| Update, password | type, Backspace, Enter | write the password and connect |
+| Update, working | Esc | stop |
 | Keyboard | F, then Enter | forget the keyboard |
 | Keyboard, no keyboard | hold PRG for 3 seconds | forget the keyboard |
 

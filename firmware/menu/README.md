@@ -1,21 +1,35 @@
-# Deck menu 1.0 (Heltec WiFi LoRa 32 V3)
+# Deck menu (Heltec WiFi LoRa 32 V3)
 
 Start menu for the built-in screen, controlled with a Bluetooth LE keyboard: notes, Wi-Fi scan,
-Bluetooth scan, Snake. Keys: see KEYS.md.
+Bluetooth scan, Snake, and updates over Wi-Fi. Keys: see KEYS.md.
 
-## Install
+## Install with USB (needed once)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.0.bin`, Program. Do not use "Erase Flash".
-3. Press RST. Put the keyboard in pairing mode.
+2. Choose the file and the Flash Address from this table, then Program. Do not use "Erase Flash".
+3. Press RST.
 
-| File | Address | Keyboard pairing | Notes |
-|---|---|---|---|
-| `deck-menu-1.0.bin` | `0x0` | erased, pair again | kept |
-| `deck-menu-1.0-update-0x10000.bin` | `0x10000` | kept | kept |
+| You have now | File | Address | Keyboard pairing | Notes |
+|---|---|---|---|---|
+| Deck menu 1.0 | `deck-menu-1.1-update-0x10000.bin` | `0x10000` | kept | kept |
+| anything else | `deck-menu-1.1.bin` | `0x0` | erased, pair again | kept |
 
-Use the second file only when this firmware is already on the board. "Erase Flash" deletes everything, notes too.
-"Storage error" at the very first start means old data from another firmware is in the notes area: then use
-"Erase Flash" once and install again. (If you already have notes, do not do this.)
+After the first update over Wi-Fi, do not use the `0x10000` file any more: the board may then run from its second
+program area and would ignore it. The `0x0` file always works. It also erases the saved Wi-Fi network.
+"Erase Flash" deletes everything, notes too. "Storage error" at the very first start means old data from another
+firmware is in the notes area: then use "Erase Flash" once and install again (not if you already have notes!).
+
+## Update over Wi-Fi
+Open **Update** in the menu, choose **Check for update**, choose your network and type its password. The deck shows
+the new version and asks before it installs. Notes, pairing and Wi-Fi stay. Nothing happens by itself: Wi-Fi is on
+only during a scan, a check or an install.
+
+- The program comes from the `ota/` folder of this repo over HTTPS. The deck checks the certificate of the server,
+  our signature, the size and the SHA-256 of the file.
+- It goes to the second program area. If you stop or lose power, the old version is still there.
+- A new version must run for 15 seconds. If it crashes or is restarted before that, the old version comes back.
+- Only WPA/WPA2/WPA3 and open networks with a visible name. No hotel login pages, no 5 GHz (the chip has 2.4 GHz only).
+- The Wi-Fi password is saved on the board without encryption: a person with the board can read it. It is never sent
+  to the serial port. "Forget Wi-Fi" deletes it.
 
 ## Good to know
 - Notes are saved 3 seconds after the last key, and when you leave the note. Up to 50 notes, 4000 letters each.
@@ -31,3 +45,8 @@ Use the second file only when this firmware is already on the board. "Erase Flas
 For a color display write a new `Screen` class like `src/oled_screen.h`. For a new app, write a class based on
 `App` and add one `deck.add(...)` line in `src/main.cpp`.
 Build: `pio run`, then `./make_bin.sh` (needs esptool). PC test: `test/run.sh`.
+
+New version for all decks: change `src/core/version.h`, build, try it on a board with USB, then `./make_ota.sh ../../ota`
+and push. This needs the private signing key, which is not in the repo. Without the key, use your own: put the public
+half into `src/update_key.h`, and change the address in `src/net.cpp`.
+`test/update_file_test.cpp` checks the files in `ota/` with the code of the board (needs Mbed TLS 2.28).

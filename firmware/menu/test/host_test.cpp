@@ -4,6 +4,7 @@
 #include <esp_partition.h>
 #include "u8g2.h"
 #include "../src/core/deck.h"
+#include "../src/core/update.h"
 #include "../src/oled_screen.h"
 #include "../src/storage.h"
 std::string serialOut; FakeSerial Serial; FakeFs LittleFS; uint8_t flashStart[8192];
@@ -20,6 +21,12 @@ struct FakeBoard : Board {
   bool wifiFailed() override { return fail; }
   void btScan(bool on) override { btOn = on; }
   void btList(std::vector<BtDevice>& l) override { l = devs; }
+  NetInfo ni; std::string useName, usePass; int checks = 0, installs = 0, stops = 0, restarts = 0;
+  NetInfo net() override { return ni; }
+  void netUse(const std::string& s, const std::string& p) override { useName = s; usePass = p; }
+  void netForget() override { ni.ssid.clear(); }
+  void netCheck() override { checks++; ni.state = NET_JOIN; } void netInstall() override { installs++; ni.state = NET_INSTALL; }
+  void netStop() override { stops++; ni.state = NET_IDLE; } void restart() override { restarts++; }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
   bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
@@ -43,7 +50,7 @@ struct BigScreen : Screen {
 };
 
 static u8g2_t g; static uint32_t now = 1000;
-static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static SnakeApp snake; static KeyboardApp kbApp;
+static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
 static void shot(const char* name) {
   d->draw(big, now); CHECK(big.bad == 0);
@@ -83,17 +90,43 @@ static void wrapTest() {
   }
   n++;
 }
+static void updateTest() {
+  int v[3]; CHECK(versionNumbers(DECK_VERSION, v));
+  CHECK(isNewer("1.10", "1.9") && isNewer("2", "1.9.9") && isNewer("1.1.1", "1.1") && !isNewer("1.1", "1.1.0") && !isNewer("1.0", "1.1") && !isNewer("1.x", "1.0") && !isNewer("", "1") && !isNewer("1..2", "1") && !isNewer("99999", "1"));
+  std::string sha(64, 'a'), base = "{\n \"board\": \"heltec-v3\", \"version\":\"1.2\", \"file\" : \"deck-menu-1.2.bin\", \"size\": 1000000, \"sha256\": \"" + sha + "\"\n}";
+  UpdateInfo u; CHECK(!readUpdate(base, "heltec-v3", 3342336, u) && u.version == "1.2" && u.file == "deck-menu-1.2.bin" && u.size == 1000000 && u.sha256 == sha);
+  CHECK(readUpdate(base, "other", 3342336, u) && readUpdate(base, "heltec-v3", 999999, u) && readUpdate("", "heltec-v3", 9, u) && readUpdate("<html>", "heltec-v3", 9, u));
+  auto bad = [&](const char* a, const char* b) { std::string t = base; t.replace(t.find(a), strlen(a), b); return readUpdate(t, "heltec-v3", 3342336, u) != nullptr; };
+  CHECK(bad("deck-menu", "../deck") && bad("deck-menu", "https://x/") && bad("deck-menu", "a b") && bad("aaaa", "aaa") && bad("aaaa", "AAAA") && bad("1000000", "-5") && bad("1000000", "99999999999") && bad("\"1.2\"", "1.2x") && bad("deck-menu-1.2.bin", ""));
+  srand(3); for (int i = 0; i < 100000; i++) { std::string t = base; for (int j = rand() % 5; j >= 0; j--) t[rand() % t.size()] = rand(); if (rand() % 4 == 0) t.resize(rand() % t.size()); if (!readUpdate(t, "heltec-v3", 3342336, u) && (u.file.find('/') != std::string::npos || u.size > 3342336 || u.sha256.size() != 64)) { printf("bad update accepted\n"); exit(1); } }
+}
+static void updateAppTest() {
+  b.nets = {net("Guest", -40, 1, "open", 1), net("", -41, 1, "WPA2", 2), net("Otthon-2.4G", -50, 6, "WPA2", 3), net("Otthon-2.4G", -60, 11, "WPA2", 4), net("Office", -70, 6, "Ent.", 5)};
+  menuOpen('6'); shot("30-update"); press(KEY_ENTER); CHECK(upd.page == UpdateApp::PICK && b.wifiOn); b.fresh = true; d->tick(now); CHECK(upd.nets.size() == 3); shot("31-pick");
+  press(KEY_END); press(KEY_ENTER); CHECK(upd.page == UpdateApp::PICK); shot("32-ent"); press(KEY_UP); press(KEY_ENTER); CHECK(upd.page == UpdateApp::PASSWORD && !b.wifiOn);
+  type("Abc 12"); press(KEY_ENTER); CHECK(b.checks == 0); type("#x"); press(KEY_BACK); type("yz"); shot("33-password"); press(KEY_ENTER);
+  CHECK(b.useName == "Otthon-2.4G" && b.usePass == "Abc 12#yz" && b.checks == 1 && upd.password.empty()); shot("34-connecting");
+  b.ni.ssid = "Otthon-2.4G"; b.ni.state = NET_CHECK; shot("35-check"); b.ni.state = NET_SAME; shot("36-same"); press(KEY_ENTER); CHECK(upd.page == UpdateApp::HOME); shot("37-known");
+  press(KEY_HOME); press(KEY_ENTER); CHECK(b.checks == 2 && upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; b.ni.version = "1.2"; shot("38-found");
+  press(KEY_ENTER, 0, true); d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(b.installs == 0); press(KEY_ENTER); CHECK(b.installs == 1); b.ni.percent = 62; shot("39-install");
+  press(KEY_ENTER); CHECK(b.installs == 1); b.ni.state = NET_DONE; d->tick(now); shot("40-done"); press(KEY_ESC); CHECK(upd.page == UpdateApp::WORK && b.restarts == 0); now += 2600; d->tick(now); CHECK(b.restarts == 1);
+  d->button(now); b.ni.state = NET_IDLE; menuOpen('6'); press(KEY_ENTER); b.ni.state = NET_ERROR; b.ni.problem = "check the password"; shot("41-error"); press(KEY_ENTER);
+  press(KEY_ENTER); int st = b.stops; d->button(now); CHECK(b.stops == st + 1);                                      // leaving stops the job
+  menuOpen('6'); press(KEY_DOWN); press(KEY_ENTER); b.fresh = true; d->tick(now); press(KEY_HOME); press(KEY_ENTER); CHECK(b.useName == "Guest" && b.usePass.empty() && upd.page == UpdateApp::WORK); press(KEY_ESC);
+  press(KEY_DOWN); press(KEY_DOWN); press(KEY_END); press(KEY_ENTER); CHECK(upd.page == UpdateApp::FORGET); shot("42-forget"); press(KEY_ESC); CHECK(!b.ni.ssid.empty()); press(KEY_ENTER); press(KEY_ENTER); CHECK(b.ni.ssid.empty());
+  menuOpen('6'); press(KEY_DOWN); press(KEY_ENTER); CHECK(b.wifiOn); d->button(now); CHECK(!b.wifiOn);
+}
 int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
-  storageTest(); wrapTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&snake, (App*)&kbApp}) d->add(a);
+  storageTest(); wrapTest(); updateTest();
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&snake, (App*)&kbApp, (App*)&upd}) d->add(a);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
   b.kb.link = LINK_READY; b.kb.name = "Mini Keyboard"; b.kb.battery = 85; d->tick(now); CHECK(!d->current()); shot("03-menu");
   // menu keys
-  press(KEY_UP); CHECK(d->menu.sel == 4); press(KEY_DOWN); CHECK(d->menu.sel == 0);
+  press(KEY_UP); CHECK(d->menu.sel == 5); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
   d->button(now); CHECK(d->menu.sel == 1); d->buttonOpen(now); CHECK(d->current() == &wifi && b.wifiOn); d->button(now); CHECK(!d->current() && !b.wifiOn);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
@@ -148,6 +181,7 @@ int main() {
   // keyboard page
   menuOpen('5'); shot("24-keyboard"); press(9, 'F'); shot("25-forget"); press(9, 'f', true); press(KEY_ESC); CHECK(b.forgot == 0); press(9, 'f'); press(KEY_ENTER); CHECK(b.forgot == 1); d->buttonHold(); CHECK(b.forgot == 2);
   b.kb.link = LINK_FAILED; b.kb.problem = "pairing failed"; shot("26-failed"); b.kb.link = LINK_READY;
+  updateAppTest();
   // storage error page
   LittleFS.mountable = false; memcpy(flashStart + 8, "littlefs", 8); storageBegin(); menuOpen('1'); shot("27-storage-error"); press(KEY_ENTER); press(0x11, 'n'); type("abc"); CHECK(!notes.editing);
   // random keys everywhere
@@ -155,7 +189,7 @@ int main() {
   uint8_t some[] = {KEY_ENTER, KEY_ESC, KEY_BACK, KEY_TAB, KEY_SPACE, KEY_HOME, KEY_PGUP, KEY_DEL, KEY_END, KEY_PGDN, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP};
   for (int i = 0; i < 60000; i++) {
     int r = rand() % 20;
-    if (r < 13) press(some[rand() % 14], 0, rand() % 4 == 0); else if (r < 17) press(4, 32 + rand() % 95); else if (r == 17) d->pointer(rand() % 200 - 100, rand() % 200 - 100, rand() % 3 - 1, rand() % 4, now); else if (r == 18) d->button(now); else b.kb.link = (Link)(rand() % 5);
+    if (r < 13) press(some[rand() % 14], 0, rand() % 4 == 0); else if (r < 17) press(4, 32 + rand() % 95); else if (r == 17) d->pointer(rand() % 200 - 100, rand() % 200 - 100, rand() % 3 - 1, rand() % 4, now); else if (r == 18) d->button(now); else { b.kb.link = (Link)(rand() % 5); b.ni.state = (NetState)(rand() % 8); b.ni.percent = rand() % 101; b.ni.ssid = rand() % 2 ? "Home" : ""; }
     if (rand() % 8 == 0) b.fresh = true;
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }

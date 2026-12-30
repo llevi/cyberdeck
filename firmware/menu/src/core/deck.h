@@ -4,6 +4,7 @@
 #include "app_notes.h"
 #include "app_scan.h"
 #include "app_snake.h"
+#include "app_update.h"
 
 class KeyboardApp : public App {
  public:

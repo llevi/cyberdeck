@@ -26,6 +26,10 @@ struct NoteInfo { int id; std::string title; };
 enum Link { LINK_SEARCH, LINK_CONNECT, LINK_PASSKEY, LINK_READY, LINK_FAILED };
 struct KeyboardInfo { Link link = LINK_SEARCH; std::string name, problem; uint32_t passkey = 0; int battery = -1; bool known = false; };
 
+// Wi-Fi is on only while one of these jobs runs: join the network, then look for or install an update.
+enum NetState { NET_IDLE, NET_JOIN, NET_CHECK, NET_SAME, NET_FOUND, NET_INSTALL, NET_DONE, NET_ERROR };
+struct NetInfo { NetState state = NET_IDLE; std::string ssid, version, problem; int percent = 0; };  // ssid: the saved network
+
 // Everything an app wants from the board. The PC test has its own version.
 class Board {
  public:
@@ -37,6 +41,13 @@ class Board {
   virtual bool wifiFailed() = 0;
   virtual void btScan(bool on) = 0;
   virtual void btList(std::vector<BtDevice>& list) = 0;
+  virtual NetInfo net() = 0;
+  virtual void netUse(const std::string& ssid, const std::string& password) = 0;  // saved after it worked once
+  virtual void netForget() = 0;
+  virtual void netCheck() = 0;
+  virtual void netInstall() = 0;
+  virtual void netStop() = 0;
+  virtual void restart() = 0;
   virtual bool storageOk() = 0;
   virtual std::vector<NoteInfo> notes() = 0;
   virtual bool loadNote(int id, std::string& text) = 0;
