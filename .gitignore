@@ -1,0 +1,11 @@
+# build output
+.pio/
+work/
+release/
+*.bin
+*.elf
+__pycache__/
+# never: logs (they can hold typed keys), secrets
+*.log
+*.env
+secrets.*

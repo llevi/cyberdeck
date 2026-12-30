@@ -1,0 +1,876 @@
+diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
+index bb82010..4b9524c 100644
+--- a/main/CMakeLists.txt
++++ b/main/CMakeLists.txt
+@@ -47,6 +47,10 @@ if(IDF_TARGET STREQUAL "esp32s3")
+     # SPEC-mode FFT; pinned submodule, the component manager stays disabled.
+     list(APPEND dependencies esp-dsp)
+     list(APPEND fragments "${target_dir}/linker.lf")
++    if(CONFIG_ESP_SDR_HELTEC_OLED)
++        list(APPEND sources "oled/band_spectrum.c" "oled/band_screen.c" "oled/oled_ssd1306.c")
++        list(APPEND target_includes "oled")
++    endif()
+     list(APPEND probes SAMPLE_RATE_PROBE FILTER_REGISTER_PROBE S3_RF_PROBE)
+ elseif(IDF_TARGET STREQUAL "esp32c5" OR IDF_TARGET STREQUAL "esp32c6" OR IDF_TARGET STREQUAL "esp32c61")
+     set(receiver "families/c5_c6_c61/receiver.c")
+diff --git a/main/Kconfig.projbuild b/main/Kconfig.projbuild
+index a259644..332f236 100644
+--- a/main/Kconfig.projbuild
++++ b/main/Kconfig.projbuild
+@@ -1,5 +1,14 @@
+ menu "ESP-SDR transport"
+ 
++    config ESP_SDR_HELTEC_OLED
++        bool "Standalone spectrum on the Heltec WiFi LoRa 32 V3 display"
++        depends on IDF_TARGET_ESP32S3
++        default n
++        help
++            Draw a live 2.4 GHz spectrum on the board's OLED while no serial
++            client uses the receiver. Uses GPIO0, 8, 12, 17, 18, 21 and 36.
++            Only for this board.
++
+     config ESP_SDR_UART_ENABLED
+         bool "Burst UART0 I/Q transport" if !IDF_TARGET_ESP32 && !IDF_TARGET_ESP32C2
+         depends on IDF_TARGET_ESP32H2 || IDF_TARGET_ESP32C2 || IDF_TARGET_ESP32C5 || IDF_TARGET_ESP32C3 || IDF_TARGET_ESP32 || IDF_TARGET_ESP32S2 || IDF_TARGET_ESP32S3 || IDF_TARGET_ESP32C61 || IDF_TARGET_ESP32C6 || IDF_TARGET_ESP32S31
+diff --git a/main/common/burst_serial.c b/main/common/burst_serial.c
+index a3a140a..95be352 100644
+--- a/main/common/burst_serial.c
++++ b/main/common/burst_serial.c
+@@ -254,6 +254,11 @@ static void serve_reply(const char *text) {
+     (void)burst_serial_send(text, strlen(text));
+ }
+ 
++static void (*idle_step)(void);
++void burst_serial_set_idle(void (*step)(void)) {
++    idle_step = step;
++}
++
+ void burst_serial_serve(void (*handle)(char *line)) {
+     char line[128];
+     int owner = -1;
+@@ -262,6 +267,7 @@ void burst_serial_serve(void (*handle)(char *line)) {
+         if (esp_timer_get_time() >= lease_deadline) owner = -1;
+         int status = burst_serial_poll_line(line, sizeof(line));
+         if (!status) {
++            if (owner < 0 && idle_step) idle_step();
+             vTaskDelay(1);
+             continue;
+         }
+diff --git a/main/common/burst_serial.h b/main/common/burst_serial.h
+index 30e5363..01927c1 100644
+--- a/main/common/burst_serial.h
++++ b/main/common/burst_serial.h
+@@ -20,6 +20,10 @@ size_t burst_serial_try_send(const void *data, size_t size);
+ /* Consume a stream stop request on the owning port only. */
+ bool burst_serial_stop_requested(void);
+ 
++/* Optional work while no port owns the receiver. Each call must be short: it
++ * delays the next command. */
++void burst_serial_set_idle(void (*step)(void));
++
+ /* Read commands forever and pass each line to `handle`. One port at a time
+  * owns the receiver: the other gets "ERR busy" until the owner sends RELEASE
+  * or stays silent for five seconds. RELEASE itself is answered here. */
+diff --git a/main/oled/band_screen.c b/main/oled/band_screen.c
+new file mode 100644
+index 0000000..249cebc
+--- /dev/null
++++ b/main/oled/band_screen.c
+@@ -0,0 +1,138 @@
++#include "band_screen.h"
++#include <stdio.h>
++#include <string.h>
++
++/* Rows 0-7: text. Rows 8-55: graph, 1 dB per pixel. Rows 56-63: scale. */
++#define GRAPH_PAGE   1
++#define GRAPH_PAGES  6
++#define GRAPH_BOTTOM 55
++#define GRAPH_ROWS   48
++/* The peak of many captures is always a little above the average noise. */
++#define NOISE_MARGIN 4
++
++typedef struct {
++    char c;
++    uint8_t column[5];
++} glyph_t;
++static const glyph_t font[] = {
++    {'-', {0x08, 0x08, 0x08, 0x08, 0x08}}, {'0', {0x3e, 0x51, 0x49, 0x45, 0x3e}},
++    {'1', {0x00, 0x42, 0x7f, 0x40, 0x00}}, {'2', {0x42, 0x61, 0x51, 0x49, 0x46}},
++    {'3', {0x21, 0x41, 0x45, 0x4b, 0x31}}, {'4', {0x18, 0x14, 0x12, 0x7f, 0x10}},
++    {'5', {0x27, 0x45, 0x45, 0x45, 0x39}}, {'6', {0x3c, 0x4a, 0x49, 0x49, 0x30}},
++    {'7', {0x01, 0x71, 0x09, 0x05, 0x03}}, {'8', {0x36, 0x49, 0x49, 0x49, 0x36}},
++    {'9', {0x06, 0x49, 0x49, 0x29, 0x1e}}, {'A', {0x7e, 0x11, 0x11, 0x11, 0x7e}},
++    {'B', {0x7f, 0x49, 0x49, 0x49, 0x36}}, {'C', {0x3e, 0x41, 0x41, 0x41, 0x22}},
++    {'D', {0x7f, 0x41, 0x41, 0x22, 0x1c}}, {'E', {0x7f, 0x49, 0x49, 0x49, 0x41}},
++    {'F', {0x7f, 0x09, 0x09, 0x09, 0x01}}, {'G', {0x3e, 0x41, 0x49, 0x49, 0x7a}},
++    {'H', {0x7f, 0x08, 0x08, 0x08, 0x7f}}, {'I', {0x00, 0x41, 0x7f, 0x41, 0x00}},
++    {'K', {0x7f, 0x08, 0x14, 0x22, 0x41}}, {'L', {0x7f, 0x40, 0x40, 0x40, 0x40}},
++    {'M', {0x7f, 0x02, 0x0c, 0x02, 0x7f}}, {'N', {0x7f, 0x04, 0x08, 0x10, 0x7f}},
++    {'O', {0x3e, 0x41, 0x41, 0x41, 0x3e}}, {'P', {0x7f, 0x09, 0x09, 0x09, 0x06}},
++    {'R', {0x7f, 0x09, 0x19, 0x29, 0x46}}, {'S', {0x46, 0x49, 0x49, 0x49, 0x31}},
++    {'T', {0x01, 0x01, 0x7f, 0x01, 0x01}}, {'U', {0x3f, 0x40, 0x40, 0x40, 0x3f}},
++    {'V', {0x1f, 0x20, 0x40, 0x20, 0x1f}}, {'W', {0x3f, 0x40, 0x38, 0x40, 0x3f}},
++    {'Y', {0x07, 0x08, 0x70, 0x08, 0x07}}, {'z', {0x44, 0x64, 0x54, 0x4c, 0x44}},
++};
++
++static void text(band_screen_t *s, unsigned page, int x, const char *t) {
++    for (; *t; t++, x += 6)
++        for (unsigned g = 0; g < sizeof(font) / sizeof(font[0]); g++)
++            if (font[g].c == *t)
++                for (int k = 0; k < 5; k++)
++                    if (x + k >= 0 && x + k < BAND_COLUMNS) s->image[page][x + k] = font[g].column[k];
++}
++static void text_center(band_screen_t *s, unsigned page, int x, const char *t) {
++    text(s, page, x - (int)(strlen(t) * 6 - 1) / 2, t);
++}
++static void pixel(band_screen_t *s, unsigned x, unsigned y) {
++    s->image[y / 8][x] |= 1u << (y & 7);
++}
++
++static void header(band_screen_t *s, const band_view_t *view, const uint8_t *level) {
++    char line[24];
++    memset(s->image[0], 0, BAND_COLUMNS);
++    snprintf(line, sizeof(line), "%uMHz %s", (unsigned)view->center_mhz, view->name);
++    text(s, 0, 0, line);
++    unsigned best = 0;
++    for (unsigned c = 1; level && c < BAND_COLUMNS; c++)
++        if (level[c] > level[best]) best = c;
++    if (level && level[best] >= NOISE_MARGIN + 6) {
++        /* Middle of the strongest signal, not the highest ripple on its top. */
++        unsigned first = best, last = best;
++        while (first && level[first - 1] + 6 >= level[best]) first--;
++        while (last < BAND_COLUMNS - 1 && level[last + 1] + 6 >= level[best]) last++;
++        int offset = ((int)(first + last) - (BAND_COLUMNS - 1)) * view->span_mhz;
++        offset = (offset + (offset < 0 ? -BAND_COLUMNS : BAND_COLUMNS)) / (2 * BAND_COLUMNS);
++        snprintf(line, sizeof(line), "PK%u", (unsigned)(view->center_mhz + offset));
++    } else
++        snprintf(line, sizeof(line), "PK----");
++    text(s, 0, 92, line);
++}
++
++/* Label on rows 57-63, a three-pixel mark on row 56. */
++static void mark(band_screen_t *s, const band_view_t *view, int mhz, const char *label) {
++    int x = BAND_COLUMNS / 2 + (mhz - view->center_mhz) * BAND_COLUMNS / view->span_mhz;
++    text_center(s, 7, x, label);
++    for (int c = x - 1; c <= x + 1; c++)
++        if (c >= 0 && c < BAND_COLUMNS) s->image[7][c] |= 0x80; /* becomes row 56 below */
++}
++
++void band_screen_start(band_screen_t *s, const band_view_t *view, bool waterfall) {
++    memset(s, 0, sizeof(*s));
++    s->waterfall = waterfall;
++    header(s, view, NULL);
++    if (view->span_mhz > 60) {
++        mark(s, view, 2412, "1");
++        mark(s, view, 2437, "6");
++        mark(s, view, 2462, "11");
++    } else
++        for (int d = -10; d <= 10; d += 10) {
++            char label[8];
++            snprintf(label, sizeof(label), "%u", (unsigned)(uint16_t)(view->center_mhz + d));
++            mark(s, view, view->center_mhz + d, label);
++        }
++    for (unsigned c = 0; c < BAND_COLUMNS; c++)
++        s->image[7][c] = (uint8_t)(s->image[7][c] << 1) | (s->image[7][c] >> 7);
++}
++
++static void draw_bars(band_screen_t *s, const uint8_t *level) {
++    memset(s->image[GRAPH_PAGE], 0, GRAPH_PAGES * BAND_COLUMNS);
++    for (unsigned c = 0; c < BAND_COLUMNS; c++) {
++        unsigned v = level[c] > NOISE_MARGIN ? level[c] - NOISE_MARGIN : 0;
++        if (v > GRAPH_ROWS - 1) v = GRAPH_ROWS - 1;
++        /* Bars fall quickly, the dot above them slowly. */
++        s->bar[c] = v + 4u >= s->bar[c] ? v : s->bar[c] - 4u;
++        s->hold[c] = v >= s->hold[c] ? v : s->hold[c] - (s->row & 1u);
++        for (unsigned y = 0; y <= s->bar[c]; y++) pixel(s, c, GRAPH_BOTTOM - y);
++        if (s->hold[c]) pixel(s, c, GRAPH_BOTTOM - s->hold[c]);
++    }
++}
++
++static void draw_waterfall(band_screen_t *s, const uint8_t *level) {
++    static const uint8_t bayer[4][4] = {{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
++    for (unsigned p = GRAPH_PAGE + GRAPH_PAGES - 1; p >= GRAPH_PAGE; p--)
++        for (unsigned c = 0; c < BAND_COLUMNS; c++) {
++            uint8_t carry = p > GRAPH_PAGE ? s->image[p - 1][c] >> 7 : 0;
++            s->image[p][c] = (uint8_t)(s->image[p][c] << 1) | carry;
++        }
++    for (unsigned c = 0; c < BAND_COLUMNS; c++) {
++        /* Black below 4 dB over the noise margin, solid from about 34 dB. */
++        int v = ((int)level[c] - NOISE_MARGIN - 4) / 2;
++        if (v > bayer[s->row & 3][c & 3]) pixel(s, c, GRAPH_PAGE * 8);
++    }
++}
++
++void band_screen_update(band_screen_t *s, const band_view_t *view, const uint8_t level[BAND_COLUMNS]) {
++    header(s, view, level);
++    if (s->waterfall)
++        draw_waterfall(s, level);
++    else
++        draw_bars(s, level);
++    s->row++;
++}
++
++void band_screen_message(band_screen_t *s, const char *first, const char *second) {
++    memset(s->image, 0, sizeof(s->image));
++    text_center(s, 2, BAND_COLUMNS / 2, first);
++    text_center(s, 4, BAND_COLUMNS / 2, second);
++}
+diff --git a/main/oled/band_screen.h b/main/oled/band_screen.h
+new file mode 100644
+index 0000000..cd27688
+--- /dev/null
++++ b/main/oled/band_screen.h
+@@ -0,0 +1,24 @@
++#pragma once
++/* Draws the levels into a 128x64 SSD1306 image. No hardware access. */
++#include <stdbool.h>
++#include <stdint.h>
++#include "band_spectrum.h"
++
++#define SCREEN_PAGES 8
++
++typedef struct {
++    uint16_t center_mhz, span_mhz;
++    const char *name;
++} band_view_t;
++
++typedef struct {
++    uint8_t image[SCREEN_PAGES][BAND_COLUMNS]; /* bit 0 = top row of a page */
++    uint8_t bar[BAND_COLUMNS], hold[BAND_COLUMNS];
++    bool waterfall;
++    unsigned row;
++} band_screen_t;
++
++/* Clear the graph and draw the frequency scale. */
++void band_screen_start(band_screen_t *s, const band_view_t *view, bool waterfall);
++void band_screen_update(band_screen_t *s, const band_view_t *view, const uint8_t level[BAND_COLUMNS]);
++void band_screen_message(band_screen_t *s, const char *first, const char *second);
+diff --git a/main/oled/band_spectrum.c b/main/oled/band_spectrum.c
+new file mode 100644
+index 0000000..c925491
+--- /dev/null
++++ b/main/oled/band_spectrum.c
+@@ -0,0 +1,153 @@
++#include "band_spectrum.h"
++#include <math.h>
++#include <string.h>
++
++#define GAIN_LOWEST 12
++
++static void clear_update(band_spectrum_t *s) {
++    for (unsigned c = 0; c < BAND_COLUMNS; c++) s->peak[c] = -200.0f;
++    s->quiet_median = s->quiet_rms = 1e9f;
++    s->captures = s->clipped = 0;
++}
++
++void band_spectrum_restart(band_spectrum_t *s) {
++    s->floor_known = false;
++    clear_update(s);
++}
++
++void band_spectrum_init(band_spectrum_t *s) {
++    memset(s, 0, sizeof(*s));
++    for (unsigned j = 0; j < BAND_FFT; j++)
++        s->window[j] = 0.5f - 0.5f * cosf(2.0f * (float)M_PI * j / BAND_FFT);
++    for (unsigned j = 0; j < BAND_FFT / 2; j++) {
++        s->cosine[j] = cosf(2.0f * (float)M_PI * j / BAND_FFT);
++        s->sine[j] = -sinf(2.0f * (float)M_PI * j / BAND_FFT);
++    }
++    band_spectrum_restart(s);
++}
++
++/* In-place radix-2 FFT, decimation in frequency: output is bit-reversed. */
++static void fft(band_spectrum_t *s) {
++    float *re = s->re, *im = s->im;
++    for (unsigned half = BAND_FFT / 2, step = 1; half; half >>= 1, step <<= 1)
++        for (unsigned start = 0; start < BAND_FFT; start += 2 * half)
++            for (unsigned j = 0; j < half; j++) {
++                unsigned a = start + j, b = a + half;
++                float c = s->cosine[j * step], d = s->sine[j * step];
++                float x = re[a] - re[b], y = im[a] - im[b];
++                re[a] += re[b];
++                im[a] += im[b];
++                re[b] = x * c - y * d;
++                im[b] = x * d + y * c;
++            }
++}
++
++static unsigned reversed(unsigned v) {
++    v = ((v & 0x55u) << 1) | ((v >> 1) & 0x55u);
++    v = ((v & 0x33u) << 2) | ((v >> 2) & 0x33u);
++    return ((v & 0x0fu) << 4) | ((v >> 4) & 0x0fu);
++}
++
++static float decibel(float power) {
++    return 10.0f * log10f(power + 1e-6f);
++}
++
++/* Median with 0.5 dB resolution. */
++static float median(const float *v) {
++    uint8_t bins[256] = {0};
++    for (unsigned c = 0; c < BAND_COLUMNS; c++) {
++        int k = (int)((v[c] + 40.0f) * 2.0f);
++        bins[k < 0 ? 0 : k > 255 ? 255 : k]++;
++    }
++    unsigned seen = 0, k = 0;
++    while (k < 255 && (seen += bins[k]) < BAND_COLUMNS / 2) k++;
++    return k * 0.5f - 40.0f;
++}
++
++void band_spectrum_add(band_spectrum_t *s, const uint32_t *iq, unsigned n) {
++    unsigned blocks = n / BAND_FFT, total = blocks * BAND_FFT, clipped = 0;
++    if (!blocks) return;
++    float energy = 0;
++    memset(s->power, 0, sizeof(s->power));
++    for (unsigned b = 0; b < blocks; b++, iq += BAND_FFT) {
++        int32_t sum_i = 0, sum_q = 0;
++        for (unsigned j = 0; j < BAND_FFT; j++) {
++            int32_t i = (int32_t)(iq[j] << 22) >> 22, q = (int32_t)(iq[j] << 12) >> 22;
++            clipped += i >= 510 || i <= -511 || q >= 510 || q <= -511;
++            sum_i += i;
++            sum_q += q;
++            s->re[j] = i;
++            s->im[j] = q;
++        }
++        float mean_i = sum_i / (float)BAND_FFT, mean_q = sum_q / (float)BAND_FFT;
++        for (unsigned j = 0; j < BAND_FFT; j++) {
++            float i = s->re[j] - mean_i, q = mean_q - s->im[j]; /* the receiver's Q is inverted */
++            energy += i * i + q * q;
++            s->re[j] = i * s->window[j];
++            s->im[j] = q * s->window[j];
++        }
++        fft(s);
++        for (unsigned j = 0; j < BAND_FFT; j++) s->power[j] += s->re[j] * s->re[j] + s->im[j] * s->im[j];
++    }
++    /* Lowest frequency first: position p holds FFT bin p - 128. Each column
++     * shows the stronger of two bins. */
++    float level[BAND_COLUMNS], scale = 1.0f / (blocks * (float)BAND_FFT);
++    for (unsigned c = 0; c < BAND_COLUMNS; c++) {
++        float a = s->power[reversed((2 * c + BAND_FFT / 2) % BAND_FFT)];
++        float b = s->power[reversed((2 * c + 1 + BAND_FFT / 2) % BAND_FFT)];
++        level[c] = decibel((a > b ? a : b) * scale);
++    }
++    /* The receiver's own DC residue sits at the center: bridge that column
++     * and the one below it from their neighbors. */
++    unsigned mid = BAND_COLUMNS / 2;
++    level[mid - 1] = level[mid - 2];
++    level[mid] = level[mid + 1];
++
++    for (unsigned c = 0; c < BAND_COLUMNS; c++)
++        if (level[c] > s->peak[c]) s->peak[c] = level[c];
++    float m = median(level), rms = sqrtf(energy / total);
++    if (m < s->quiet_median) s->quiet_median = m;
++    if (rms < s->quiet_rms) s->quiet_rms = rms;
++    if (clipped * 100 >= total) s->clipped++;
++    s->captures++;
++}
++
++bool band_spectrum_finish(band_spectrum_t *s, uint8_t level[BAND_COLUMNS]) {
++    if (!s->captures) return false;
++    /* The quietest capture sets the floor. Rise slowly: a busy moment must
++     * not lift the floor and hide its own signal. */
++    if (!s->floor_known || s->quiet_median < s->floor)
++        s->floor = s->quiet_median;
++    else if (s->quiet_median > s->floor + 0.1f)
++        s->floor += 0.1f;
++    s->floor_known = true;
++    for (unsigned c = 0; c < BAND_COLUMNS; c++) {
++        float v = s->peak[c] - s->floor;
++        level[c] = v <= 0 ? 0 : v >= 255 ? 255 : (uint8_t)(v + 0.5f);
++    }
++    clear_update(s);
++    return true;
++}
++
++void band_gain_init(band_gain_t *g, int gain) {
++    *g = (band_gain_t){.gain = gain, .ceiling = 127};
++}
++
++bool band_gain_step(band_gain_t *g, const band_spectrum_t *s, int maximum, int64_t now_us) {
++    int before = g->gain;
++    if (!s->captures) return false;
++    if (s->clipped >= 2) {
++        g->gain -= 6;
++        if (g->gain < GAIN_LOWEST) g->gain = GAIN_LOWEST;
++        /* Do not climb back into the same overload for 30 seconds. */
++        g->ceiling = g->gain + 2;
++        g->ceiling_until_us = now_us + 30000000;
++    } else if (s->quiet_rms < 4.0f && now_us - g->changed_us > 500000) {
++        g->gain += 2;
++        if (now_us < g->ceiling_until_us && g->gain > g->ceiling) g->gain = g->ceiling;
++    }
++    if (g->gain > maximum) g->gain = maximum;
++    if (g->gain == before) return false;
++    g->changed_us = now_us;
++    return true;
++}
+diff --git a/main/oled/band_spectrum.h b/main/oled/band_spectrum.h
+new file mode 100644
+index 0000000..5b95ff8
+--- /dev/null
++++ b/main/oled/band_spectrum.h
+@@ -0,0 +1,36 @@
++#pragma once
++/* Snapshot I/Q -> 128 signal levels in dB above the noise floor.
++ * Plain C without hardware access: it can run on another board or on a PC. */
++#include <stdbool.h>
++#include <stdint.h>
++
++#define BAND_COLUMNS 128
++#define BAND_FFT     256
++
++typedef struct {
++    float window[BAND_FFT], cosine[BAND_FFT / 2], sine[BAND_FFT / 2];
++    float re[BAND_FFT], im[BAND_FFT], power[BAND_FFT];
++    float peak[BAND_COLUMNS]; /* highest level of each column in this update, dB */
++    float quiet_median;       /* lowest capture median in this update, dB */
++    float quiet_rms;          /* RMS of the quietest capture, converter steps */
++    float floor;              /* noise floor, dB */
++    bool floor_known;
++    unsigned captures, clipped;
++} band_spectrum_t;
++
++void band_spectrum_init(band_spectrum_t *s);
++/* The noise floor must be learned again after a gain or frequency change. */
++void band_spectrum_restart(band_spectrum_t *s);
++/* iq: raw dump words, I in bits 0..9 and Q in bits 10..19; n >= BAND_FFT. */
++void band_spectrum_add(band_spectrum_t *s, const uint32_t *iq, unsigned n);
++/* Peak level of every column since the last call. False without captures. */
++bool band_spectrum_finish(band_spectrum_t *s, uint8_t level[BAND_COLUMNS]);
++
++/* Slow manual gain control: PHY gain index from clipping and quiet noise. */
++typedef struct {
++    int gain, ceiling;
++    int64_t changed_us, ceiling_until_us;
++} band_gain_t;
++void band_gain_init(band_gain_t *g, int gain);
++/* Call once per update, before band_spectrum_finish(). True if gain changed. */
++bool band_gain_step(band_gain_t *g, const band_spectrum_t *s, int maximum, int64_t now_us);
+diff --git a/main/oled/oled_ssd1306.c b/main/oled/oled_ssd1306.c
+new file mode 100644
+index 0000000..4afcb3a
+--- /dev/null
++++ b/main/oled/oled_ssd1306.c
+@@ -0,0 +1,97 @@
++/* The I2C bus is driven with GPIO writes instead of the I2C driver: receiver
++ * buffers leave little heap, and nothing may run in the background while a
++ * snapshot is captured. */
++#include "oled_ssd1306.h"
++#include "driver/gpio.h"
++#include "esp_cpu.h"
++#include "freertos/FreeRTOS.h"
++#include "freertos/task.h"
++
++/* Heltec schematic HTIT-WB32LAF_V3.2 */
++#define PIN_SDA     17
++#define PIN_SCL     18
++#define PIN_RESET   21
++#define PIN_VEXT    36 /* low = display power on */
++#define ADDRESS     0x3c
++#define HALF_CYCLES 288 /* 1.2 us at 240 MHz: just below 400 kHz */
++
++static void half_bit(void) {
++    uint32_t start = esp_cpu_get_cycle_count();
++    while (esp_cpu_get_cycle_count() - start < HALF_CYCLES) {}
++}
++static void bus_start(void) {
++    gpio_set_level(PIN_SDA, 1);
++    gpio_set_level(PIN_SCL, 1);
++    half_bit();
++    gpio_set_level(PIN_SDA, 0);
++    half_bit();
++    gpio_set_level(PIN_SCL, 0);
++}
++static void bus_stop(void) {
++    gpio_set_level(PIN_SDA, 0);
++    half_bit();
++    gpio_set_level(PIN_SCL, 1);
++    half_bit();
++    gpio_set_level(PIN_SDA, 1);
++    half_bit();
++}
++static bool bus_write(uint8_t value) {
++    for (unsigned bit = 0; bit < 8; bit++, value <<= 1) {
++        gpio_set_level(PIN_SDA, value >> 7);
++        half_bit();
++        gpio_set_level(PIN_SCL, 1);
++        half_bit();
++        gpio_set_level(PIN_SCL, 0);
++    }
++    gpio_set_level(PIN_SDA, 1); /* released: the display pulls it low to acknowledge */
++    half_bit();
++    gpio_set_level(PIN_SCL, 1);
++    half_bit();
++    bool acknowledged = !gpio_get_level(PIN_SDA);
++    gpio_set_level(PIN_SCL, 0);
++    return acknowledged;
++}
++static bool send(uint8_t control, const uint8_t *data, unsigned size) {
++    bus_start();
++    bool ok = bus_write(ADDRESS << 1) && bus_write(control);
++    for (unsigned j = 0; ok && j < size; j++) ok = bus_write(data[j]);
++    bus_stop();
++    return ok;
++}
++
++bool oled_init(void) {
++    static const uint8_t setup[] = {
++        0xae,             /* off */
++        0xd5, 0x80,       /* clock */
++        0xa8, 0x3f,       /* 64 rows */
++        0xd3, 0x00, 0x40, /* no offset, start line 0 */
++        0x8d, 0x14,       /* charge pump on */
++        0x20, 0x02,       /* page addressing */
++        0xa1, 0xc8,       /* same orientation as the common display libraries */
++        0xda, 0x12,       /* COM pins */
++        0x81, 0xcf,       /* contrast */
++        0xd9, 0xf1, 0xdb, 0x40, 0xa4, 0xa6,
++    };
++    static const uint8_t on = 0xaf, blank[128] = {0};
++    gpio_set_level(PIN_VEXT, 0);
++    gpio_set_level(PIN_RESET, 0);
++    gpio_set_level(PIN_SDA, 1);
++    gpio_set_level(PIN_SCL, 1);
++    const gpio_config_t outputs = {.pin_bit_mask = (1ULL << PIN_VEXT) | (1ULL << PIN_RESET),
++                                   .mode = GPIO_MODE_OUTPUT};
++    const gpio_config_t bus = {.pin_bit_mask = (1ULL << PIN_SDA) | (1ULL << PIN_SCL),
++                               .mode = GPIO_MODE_INPUT_OUTPUT_OD,
++                               .pull_up_en = GPIO_PULLUP_ENABLE};
++    if (gpio_config(&outputs) != ESP_OK || gpio_config(&bus) != ESP_OK) return false;
++    vTaskDelay(pdMS_TO_TICKS(50));
++    gpio_set_level(PIN_RESET, 1);
++    vTaskDelay(pdMS_TO_TICKS(10));
++    if (!send(0x00, setup, sizeof(setup))) return false;
++    for (unsigned page = 0; page < 8; page++) oled_send_page(page, blank);
++    return send(0x00, &on, 1);
++}
++
++void oled_send_page(unsigned page, const uint8_t data[128]) {
++    const uint8_t position[] = {(uint8_t)(0xb0 | page), 0x00, 0x10};
++    if (send(0x00, position, sizeof(position))) (void)send(0x40, data, 128);
++}
+diff --git a/main/oled/oled_ssd1306.h b/main/oled/oled_ssd1306.h
+new file mode 100644
+index 0000000..3546cce
+--- /dev/null
++++ b/main/oled/oled_ssd1306.h
+@@ -0,0 +1,9 @@
++#pragma once
++/* Heltec WiFi LoRa 32 V3: 128x64 SSD1306, addressed through GPIO I2C. */
++#include <stdbool.h>
++#include <stdint.h>
++
++/* Power up and configure the display. False if it does not answer. */
++bool oled_init(void);
++/* Send one of the eight 128-byte pages (about 3.5 ms). */
++void oled_send_page(unsigned page, const uint8_t data[128]);
+diff --git a/main/oled/oled_view.h b/main/oled/oled_view.h
+new file mode 100644
+index 0000000..8a5d28a
+--- /dev/null
++++ b/main/oled/oled_view.h
+@@ -0,0 +1,191 @@
++#pragma once
++/* Standalone spectrum on the Heltec V3 display. Included by the S3 receiver:
++ * it uses that file's receiver state and capture_snapshot().
++ *
++ * oled_view_step() runs only while no serial client owns the receiver, in the
++ * same task as the command handler, so captures never overlap. The first
++ * command from a client restores the client's own receiver settings.
++ *
++ * Working memory lies in the first continuous-capture bank. Snapshots do not
++ * use it. RING commands overwrite it, so it is set up again on every resume. */
++#include "band_screen.h"
++#include "band_spectrum.h"
++#include "driver/gpio.h"
++#include "esp_private/esp_gpio_reserve.h"
++#include "oled_ssd1306.h"
++
++#define VIEW_BUTTON     0 /* PRG */
++#define VIEW_LORA_NSS   8
++#define VIEW_LORA_RESET 12
++#define VIEW_SAMPLES    4096u
++#define VIEW_UPDATE_US  100000
++#define VIEW_STEP_US    6000
++#define VIEW_START_GAIN 60
++
++typedef struct {
++    band_spectrum_t spectrum;
++    band_screen_t screen;
++    uint8_t level[BAND_COLUMNS];
++} view_memory_t;
++#define VIEW_MEMORY ((view_memory_t *)RING_BANK_BASE)
++_Static_assert(RING_BANK_BASE + sizeof(view_memory_t) <= 0x3fcd0000u, "view memory overlaps the snapshot buffer");
++
++typedef struct {
++    band_view_t view;
++    uint8_t rate; /* 0: 80 MS/s, 1: 40 MS/s */
++    uint8_t bandwidth_mhz; /* 0: widest */
++} view_setting_t;
++static const view_setting_t view_settings[] = {
++    {{2442, 80, "ALL"}, 0, 0},
++    {{2412, 40, "CH1"}, 1, 40},
++    {{2437, 40, "CH6"}, 1, 40},
++    {{2462, 40, "CH11"}, 1, 40},
++};
++
++static struct {
++    bool present, active, waterfall, pressed, long_press, automatic_gain;
++    uint8_t selected, dirty; /* dirty: one bit per display page */
++    uint16_t failures;
++    int64_t press_us, update_us;
++    band_gain_t gain;
++    /* Receiver settings of the serial client. */
++    unsigned client_mhz, client_gain;
++    burst_gain_mode_t client_gain_mode;
++    int client_filter, client_offset;
++} view;
++
++/* Call before burst_serial_init(): the reserved pins are then left alone and
++ * are not offered for GPIO control. */
++static void oled_view_init(void) {
++    const uint64_t lora = (1ULL << VIEW_LORA_NSS) | (1ULL << VIEW_LORA_RESET);
++    gpio_set_level(VIEW_LORA_NSS, 1);
++    gpio_set_level(VIEW_LORA_RESET, 0); /* the LoRa chip stays in reset */
++    const gpio_config_t outputs = {.pin_bit_mask = lora, .mode = GPIO_MODE_OUTPUT};
++    const gpio_config_t button = {
++        .pin_bit_mask = 1ULL << VIEW_BUTTON, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
++    (void)gpio_config(&outputs);
++    (void)gpio_config(&button);
++    view.present = oled_init();
++    (void)esp_gpio_reserve(lora | (1ULL << VIEW_BUTTON) | (1ULL << 17) | (1ULL << 18) | (1ULL << 21) |
++                           (1ULL << 36));
++}
++
++static void view_message(const char *first, const char *second) {
++    band_screen_t *screen = &VIEW_MEMORY->screen;
++    band_screen_message(screen, first, second);
++    for (unsigned page = 0; page < SCREEN_PAGES; page++) oled_send_page(page, screen->image[page]);
++}
++
++static void view_select(void) {
++    const view_setting_t *setting = &view_settings[view.selected];
++    frequency_mhz = setting->view.center_mhz;
++    rx_filter = rx_bandwidth_dcap(setting->bandwidth_mhz);
++    rx_ready = false;
++    band_spectrum_restart(&VIEW_MEMORY->spectrum);
++    band_screen_start(&VIEW_MEMORY->screen, &setting->view, view.waterfall);
++    view.dirty = 0xff;
++    view.failures = 0;
++    view.update_us = esp_timer_get_time() + VIEW_UPDATE_US;
++}
++
++static void view_resume(void) {
++    view.client_mhz = frequency_mhz;
++    view.client_filter = rx_filter;
++    view.client_gain_mode = gain_mode;
++    view.client_gain = gain_code;
++    view.client_offset = s3_fofs;
++    s3_fofs = 0;
++    /* A fixed gain makes bar heights comparable; AGC would level them out. */
++    if (!view.gain.gain) band_gain_init(&view.gain, VIEW_START_GAIN);
++    view.automatic_gain = false;
++    gain_mode = GAIN_MANUAL;
++    gain_code = view.gain.gain;
++    band_spectrum_init(&VIEW_MEMORY->spectrum);
++    view_select();
++    view.active = true;
++}
++
++/* Hand the receiver to a serial client: call before handling its command. */
++static void oled_view_suspend(void) {
++    if (!view.active) return;
++    view.active = false;
++    frequency_mhz = view.client_mhz;
++    rx_filter = view.client_filter;
++    gain_mode = view.client_gain_mode;
++    gain_code = view.client_gain;
++    s3_fofs = view.client_offset;
++    rx_ready = false;
++    view_message("USED BY", "COMPUTER");
++}
++
++static void view_button(int64_t now) {
++    bool down = !gpio_get_level(VIEW_BUTTON);
++    if (down && !view.pressed) {
++        view.pressed = true;
++        view.long_press = false;
++        view.press_us = now;
++    } else if (down && !view.long_press && now - view.press_us > 700000) {
++        view.long_press = true;
++        view.waterfall = !view.waterfall;
++        band_screen_start(&VIEW_MEMORY->screen, &view_settings[view.selected].view, view.waterfall);
++        view.dirty = 0xff;
++    } else if (!down && view.pressed) {
++        view.pressed = false;
++        if (!view.long_press && now - view.press_us > 30000) {
++            view.selected = (view.selected + 1) % (sizeof(view_settings) / sizeof(view_settings[0]));
++            view_select();
++        }
++    }
++}
++
++static void view_capture(const view_setting_t *setting) {
++    uint32_t elapsed;
++    if (!capture_snapshot(VIEW_SAMPLES, setting->rate, &elapsed)) {
++        if (view.failures >= 20) { /* replace the error message */
++            band_screen_start(&VIEW_MEMORY->screen, &setting->view, view.waterfall);
++            view.dirty = 0xff;
++        }
++        view.failures = 0;
++        band_spectrum_add(&VIEW_MEMORY->spectrum, IQ_BUFFER, VIEW_SAMPLES);
++        return;
++    }
++    rx_ready = false; /* set the receiver up again before the next attempt */
++    if (++view.failures == 5 && !gain_applied) {
++        view.automatic_gain = true; /* manual gain did not latch */
++        gain_mode = GAIN_HARDWARE;
++    } else if (view.failures == 20)
++        view_message("RECEIVER", "ERROR");
++}
++
++/* At most about 10 ms of work: a new client waits no longer than that. */
++static void oled_view_step(void) {
++    if (!view.present) return;
++    if (!view.active) view_resume();
++    view_memory_t *m = VIEW_MEMORY;
++    int64_t now = esp_timer_get_time();
++    view_button(now);
++    const view_setting_t *setting = &view_settings[view.selected];
++    /* The display bus is quiet during captures: each step does one or the other. */
++    if (view.dirty) {
++        unsigned page = __builtin_ctz(view.dirty);
++        oled_send_page(page, m->screen.image[page]);
++        view.dirty &= ~(1u << page);
++        return;
++    }
++    if (now < view.update_us) {
++        do view_capture(setting);
++        while (!view.failures && esp_timer_get_time() - now < VIEW_STEP_US);
++        return;
++    }
++    view.update_us = now + VIEW_UPDATE_US;
++    bool gain_changed = !view.automatic_gain && band_gain_step(&view.gain, &m->spectrum, gain_max(), now);
++    if (band_spectrum_finish(&m->spectrum, m->level)) {
++        band_screen_update(&m->screen, &setting->view, m->level);
++        view.dirty = 0x7f; /* the scale at the bottom does not change */
++    }
++    if (gain_changed) {
++        gain_code = view.gain.gain;
++        gain_reconfigure();
++        band_spectrum_restart(&m->spectrum);
++    }
++}
+diff --git a/main/targets/esp32s3/receiver.c b/main/targets/esp32s3/receiver.c
+index 5f02af6..fd4a7cb 100644
+--- a/main/targets/esp32s3/receiver.c
++++ b/main/targets/esp32s3/receiver.c
+@@ -171,17 +171,12 @@ static int64_t IRAM_ATTR __attribute__((noinline)) dump_trigger(uint32_t lanes,
+     return start;
+ }
+ 
+-static bool capture(unsigned n, unsigned divider, unsigned format) {
+-    if (divider != 0 && divider != 1 && divider != 6) {
+-        reply("ERR rate\n");
+-        return false;
+-    }
++/* Fill IQ_BUFFER. Returns NULL, or the error reply for the client. */
++static const char *capture_snapshot(unsigned n, unsigned divider, uint32_t *elapsed_us) {
++    if (divider != 0 && divider != 1 && divider != 6) return "ERR rate\n";
+     prepare_rx();
+ 
+-    if (!gain_applied) {
+-        reply("ERR gain\n");
+-        return false;
+-    }
++    if (!gain_applied) return "ERR gain\n";
+ 
+     for (unsigned j = 0; j < n; j++) IQ_BUFFER[j] = 0xa5a0055au;
+     rx_filter_apply();
+@@ -206,23 +201,26 @@ static bool capture(unsigned n, unsigned divider, unsigned format) {
+     int64_t start = dump_trigger(lanes, (owner & ~15u) | 4u, ctrl);
+     while (start >= 0 && !(REG_READ(0x60033d5c) & (1u << 18)) && esp_timer_get_time() - start < 20000) {}
+     bool done = start >= 0 && (REG_READ(0x60033d5c) & (1u << 18)) != 0;
+-    uint32_t elapsed = esp_timer_get_time() - start;
++    *elapsed_us = esp_timer_get_time() - start;
+     REG_WRITE(0x60033d5c, 0);
+     REG_WRITE(SRAM_OWNER_REG, owner);
+     rx_filter_restore();
+ #ifdef SAMPLE_RATE_PROBE
+     if (probe_adc < 4) rom_chip_i2c_writeReg(0x66, 0, 4, adc_saved);
+ #endif
+-    if (!done) {
+-        reply("ERR capture_timeout\n");
++    if (!done) return "ERR capture_timeout\n";
++    for (unsigned j = 0; j < n; j++)
++        if (IQ_BUFFER[j] == 0xa5a0055au) return "ERR capture_timeout\n";
++    return NULL;
++}
++
++static bool capture(unsigned n, unsigned divider, unsigned format) {
++    uint32_t elapsed;
++    const char *error = capture_snapshot(n, divider, &elapsed);
++    if (error) {
++        reply(error);
+         return false;
+     }
+-    for (unsigned j = 0; j < n; j++) {
+-        if (IQ_BUFFER[j] == 0xa5a0055au) {
+-            reply("ERR capture_timeout\n");
+-            return false;
+-        }
+-    }
+     return burst_send_capture(n, format, elapsed);
+ }
+ 
+@@ -481,7 +479,7 @@ static void handle_command(char *line) {
+     unsigned rate __attribute__((unused)); /* only the diagnostic probes use it */
+     char extra;
+     if (!strcmp(line, "CAPS")) {
+-        reply("CAPS VERSION GPIO UARTBAUD RXLIMITS SERIALLEASE "
++        reply("CAPS VERSION GPIO RXLIMITS SERIALLEASE "
+ #if CONFIG_ESP_SDR_UART_ENABLED
+               "DUALSERIAL "
+ #endif
+@@ -522,6 +520,14 @@ static void handle_command(char *line) {
+         reply("ERR command\n");
+ }
+ 
++#if CONFIG_ESP_SDR_HELTEC_OLED
++#include "oled_view.h"
++static void handle_client_command(char *line) {
++    oled_view_suspend();
++    handle_command(line);
++}
++#endif
++
+ void app_main(void) {
+     esp_log_level_set("*", ESP_LOG_NONE);
+     esp_err_t e = nvs_flash_init();
+@@ -546,7 +552,15 @@ void app_main(void) {
+     /* USB may be unplugged when the host uses the UART bridge. */
+     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
+     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
++#if CONFIG_ESP_SDR_HELTEC_OLED
++    oled_view_init();
++#endif
+     burst_serial_init();
+     ring_capture_init();
++#if CONFIG_ESP_SDR_HELTEC_OLED
++    burst_serial_set_idle(oled_view_step);
++    burst_serial_serve(handle_client_command);
++#else
+     burst_serial_serve(handle_command);
++#endif
+ }
+diff --git a/sdkconfig.defaults.esp32s3 b/sdkconfig.defaults.esp32s3
+index 9d8f7b0..d86e657 100644
+--- a/sdkconfig.defaults.esp32s3
++++ b/sdkconfig.defaults.esp32s3
+@@ -25,4 +25,5 @@ CONFIG_FREERTOS_UNICORE=y
+ # The ring banks take 128 KiB more SRAM; frame RX buffers are unused here.
+ CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+ 
+-CONFIG_ESP_SDR_UART_BAUD=2000000
++CONFIG_ESP_SDR_UART_BAUD=921600
++CONFIG_ESP_SDR_HELTEC_OLED=y

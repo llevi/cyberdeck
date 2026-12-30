@@ -1,0 +1,171 @@
+// Deck: start menu with notes, scanners and Snake for the Heltec WiFi LoRa 32 V3,
+// controlled with a Bluetooth LE keyboard. No LoRa code; the LoRa chip is held in reset.
+#include <Arduino.h>
+#include <U8g2lib.h>
+#include <WiFi.h>
+#include <esp_wifi.h>
+#include "ble.h"
+#include "storage.h"
+#include "core/deck.h"
+#include "oled_screen.h"
+
+// Heltec schematic HTIT-WB32LAF_V3.2
+constexpr int PIN_SDA = 17, PIN_SCL = 18, PIN_OLED_RST = 21, PIN_VEXT = 36;   // Vext: LOW = OLED power on
+constexpr int PIN_BUTTON = 0, PIN_LORA_NSS = 8, PIN_LORA_RST = 12;
+
+static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_SCL, PIN_SDA);
+
+static const char* lockName(wifi_auth_mode_t m) {
+  switch (m) {
+    case WIFI_AUTH_OPEN: return "open"; case WIFI_AUTH_WEP: return "WEP"; case WIFI_AUTH_WPA_PSK: return "WPA";
+    case WIFI_AUTH_WPA2_PSK: case WIFI_AUTH_WPA_WPA2_PSK: return "WPA2";
+    case WIFI_AUTH_WPA3_PSK: case WIFI_AUTH_WPA2_WPA3_PSK: return "WPA3";
+    case WIFI_AUTH_WPA2_ENTERPRISE: case WIFI_AUTH_WPA3_ENT_192: return "Ent.";
+    default: return "?";
+  }
+}
+
+class HeltecBoard : public Board {
+ public:
+  KeyboardInfo keyboard() override { return bleKeyboard(); }
+  void forgetKeyboard() override { bleForget(); }
+  void btScan(bool on) override { bleScan(on); }
+  void btList(std::vector<BtDevice>& l) override { bleList(l); }
+  bool storageOk() override { return storageReady(); }
+  std::vector<NoteInfo> notes() override { return storageNotes(); }
+  bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
+  bool saveNote(int& id, const std::string& t) override { return storageSave(id, t); }
+  bool deleteNote(int id) override { return storageDelete(id); }
+  void printNotes() override { storagePrint(); }
+  int loadNumber(const char* n) override { return storageNumber(n); }
+  void saveNumber(const char* n, int v) override { storageSetNumber(n, v); }
+  uint32_t random() override { return esp_random(); }
+
+  // Scan again and again while the list is open. Never joins a network.
+  void wifiScan(bool on) override {
+    active = on; running = false; failures = 0; next = millis();
+    if (on) { WiFi.persistent(false); WiFi.mode(WIFI_STA); }
+    else { esp_wifi_scan_stop(); WiFi.scanDelete(); WiFi.mode(WIFI_OFF); }
+  }
+  bool wifiResult(std::vector<WifiNet>& list) override {
+    if (!active) return false;
+    if (!running) {
+      if ((int32_t)(millis() - next) >= 0) {
+        running = WiFi.scanNetworks(true, true, false, 300) == WIFI_SCAN_RUNNING;
+        if (!running) { failures++; next = millis() + 1000; }
+      }
+      return false;
+    }
+    int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING) return false;
+    running = false;
+    next = millis() + 1500;
+    if (n < 0) { failures++; esp_wifi_scan_stop(); return false; }
+    failures = 0;
+    for (int i = 0; i < n; i++) {
+      WifiNet w;
+      w.name = WiFi.SSID(i).c_str(); w.rssi = WiFi.RSSI(i); w.channel = WiFi.channel(i); w.lock = lockName(WiFi.encryptionType(i));
+      if (uint8_t* id = WiFi.BSSID(i)) memcpy(w.id, id, 6);
+      list.push_back(w);
+    }
+    WiFi.scanDelete();
+    return true;
+  }
+  bool wifiFailed() override { return failures >= 3; }
+
+ private:
+  bool active = false, running = false;
+  int failures = 0;
+  uint32_t next = 0;
+};
+
+static HeltecBoard board;
+static OledScreen screen(oled.getU8g2());
+static Deck deck(board);
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp;
+static Repeater repeater;
+static bool caps = false;
+
+static void readKeyboard(uint32_t now) {
+  HidEvents ev;
+  for (int n = 0; n < 40 && bleNext(ev); n++, ev = HidEvents()) {
+    for (int i = 0; i < ev.nKeys; i++) {
+      Key k;
+      k.code = ev.keys[i];
+      if (k.code == 0x39) { caps = !caps; continue; }
+      k.ctrl = ev.mods & 0x9D;                      // Ctrl, left Alt, Win; right Alt may be used for typing
+      char c = hidChar(k.code, ev.mods & 0x22, caps);
+      if (c >= 32) k.ch = c;
+      deck.key(k, now);
+      repeater.press(k, now);
+    }
+    for (int i = 0; i < ev.nMedia; i++) {
+      if (ev.media[i] == 0xC0224) { Key k; k.code = KEY_ESC; deck.key(k, now); }   // "Back" key
+      if (ev.media[i] == 0xC0223) deck.toMenu();                                   // "Home" key
+    }
+    if (ev.pointer) deck.pointer(ev.dx, ev.dy, ev.wheel, ev.buttons, now);
+  }
+  if (repeater.on) repeater.check(bleHeld(repeater.key.code));
+  if (repeater.due(now)) deck.key(repeater.key, now);
+  static bool was = false;
+  bool ready = bleKeyboard().link == LINK_READY;
+  if (was && !ready) deck.released();
+  was = ready;
+}
+
+static void readButton(uint32_t now) {
+  static uint32_t since = 0; static bool opened = false, held = false;
+  if (digitalRead(PIN_BUTTON) == LOW) {
+    if (!since) { since = now ? now : 1; opened = deck.current() != nullptr; held = false; }
+    if (!opened && now - since > 800) { opened = held = true; deck.buttonOpen(now); }   // in the menu: open
+    if (!held && now - since > 3000) { held = true; deck.buttonHold(); }                // in an app
+  } else if (since) {
+    if (!held && now - since > 30 && now - since < 1500) deck.button(now);
+    since = 0;
+  }
+}
+
+static void readSerial() {      // type "notes" in a serial monitor to get all notes
+  static char line[16]; static uint8_t n = 0;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c != '\n' && c != '\r') { if (n < sizeof line - 1) line[n++] = c; continue; }
+    line[n] = 0;
+    if (!strcmp(line, "notes")) storagePrint();
+    else if (n) Serial.println("Command: notes");
+    n = 0;
+  }
+}
+
+void setup() {
+  pinMode(PIN_LORA_NSS, OUTPUT); digitalWrite(PIN_LORA_NSS, HIGH);
+  pinMode(PIN_LORA_RST, OUTPUT); digitalWrite(PIN_LORA_RST, LOW);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+  Serial.begin(115200);
+  pinMode(PIN_VEXT, OUTPUT); digitalWrite(PIN_VEXT, LOW);
+  delay(100);
+  Serial.println("\n=== Deck 1.0 ===\nCommand: notes (prints all notes)");
+  oled.setBusClock(400000);
+  oled.begin();
+  screen.clear(); screen.center(28, "Starting..."); screen.show();
+  storageBegin();
+  bleBegin();
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&snakeApp); deck.add(&keyboardApp);
+  deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
+  Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
+}
+
+void loop() {
+  static uint32_t lastDraw = 0;
+  uint32_t now = millis();
+  readKeyboard(now);
+  readButton(now);
+  readSerial();
+  deck.tick(now);
+  if (now - lastDraw >= 40) {
+    lastDraw = now;
+    deck.draw(screen, now);
+    screen.show();
+  }
+  delay(2);
+}

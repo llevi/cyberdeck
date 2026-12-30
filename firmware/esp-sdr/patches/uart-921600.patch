@@ -1,0 +1,23 @@
+diff --git a/main/targets/esp32s3/receiver.c b/main/targets/esp32s3/receiver.c
+index 5f02af6..db79b7f 100644
+--- a/main/targets/esp32s3/receiver.c
++++ b/main/targets/esp32s3/receiver.c
+@@ -481,7 +481,7 @@ static void handle_command(char *line) {
+     unsigned rate __attribute__((unused)); /* only the diagnostic probes use it */
+     char extra;
+     if (!strcmp(line, "CAPS")) {
+-        reply("CAPS VERSION GPIO UARTBAUD RXLIMITS SERIALLEASE "
++        reply("CAPS VERSION GPIO RXLIMITS SERIALLEASE "
+ #if CONFIG_ESP_SDR_UART_ENABLED
+               "DUALSERIAL "
+ #endif
+diff --git a/sdkconfig.defaults.esp32s3 b/sdkconfig.defaults.esp32s3
+index 9d8f7b0..4b6681d 100644
+--- a/sdkconfig.defaults.esp32s3
++++ b/sdkconfig.defaults.esp32s3
+@@ -25,4 +25,4 @@ CONFIG_FREERTOS_UNICORE=y
+ # The ring banks take 128 KiB more SRAM; frame RX buffers are unused here.
+ CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+ 
+-CONFIG_ESP_SDR_UART_BAUD=2000000
++CONFIG_ESP_SDR_UART_BAUD=921600
