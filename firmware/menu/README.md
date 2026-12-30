@@ -1,20 +1,14 @@
 # Deck menu (Heltec WiFi LoRa 32 V3)
 
 Start menu for the built-in screen, controlled with a Bluetooth LE keyboard: notes, Wi-Fi scan,
-Bluetooth scan, Snake, and updates over Wi-Fi. Keys: see KEYS.md.
+Bluetooth scan, LoRa playground, Snake, and updates over Wi-Fi. Keys: see KEYS.md.
 
-## Install with USB (needed once)
+## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Choose the file and the Flash Address from this table, then Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.2-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
-| You have now | File | Address | Keyboard pairing | Notes |
-|---|---|---|---|---|
-| Deck menu 1.0 | `deck-menu-1.1-update-0x10000.bin` | `0x10000` | kept | kept |
-| anything else | `deck-menu-1.1.bin` | `0x0` | erased, pair again | kept |
-
-After the first update over Wi-Fi, do not use the `0x10000` file any more: the board may then run from its second
-program area and would ignore it. The `0x0` file always works. It also erases the saved Wi-Fi network.
+This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
 "Erase Flash" deletes everything, notes too. "Storage error" at the very first start means old data from another
 firmware is in the notes area: then use "Erase Flash" once and install again (not if you already have notes!).
 
@@ -31,6 +25,24 @@ only during a scan, a check or an install.
 - The Wi-Fi password is saved on the board without encryption: a person with the board can read it. It is never sent
   to the serial port. "Forget Wi-Fi" deletes it.
 
+## LoRa playground
+**Connect an 868 MHz antenna first.** Sending without an antenna can damage the radio. The deck sends nothing until you
+answer the antenna question; before that it only listens. The board must be the HF version (863-928 MHz).
+
+- **Chat**: short messages between decks. `(ok)` = another deck received it. Everybody nearby can read it: no secrets.
+  Messages arrive only while the LoRa app is open, and are not saved.
+- **Range test**: sends a ping; the other deck answers. `there -71 here -74` = signal in dBm at the other deck and here.
+  A number closer to 0 is stronger. A deck without a keyboard can answer too: choose LoRa with PRG, hold PRG to open it,
+  then hold PRG for 3 seconds to confirm the antenna. Later, hold PRG for 3 seconds to send a ping.
+- **Sniffer**: listens to Meshtastic, MeshCore and LoRaWAN (one channel and SF at a time). It shows only what everybody
+  can read: sender, type, counters, public names. It does not decrypt, store or send anything.
+- **Spectrum**: signal strength from 863 to 870 MHz. The number is the strongest frequency (MHz) and its level (dBm).
+- **Settings**: your name, and the speed: fast (SF7), normal (SF9), far (SF11). Both decks need the same speed.
+
+Radio rules (EU): the chat uses 869.475 MHz, 125 kHz, 14 dBm (25 mW), and never sends more than 336 seconds in an hour;
+869.40-869.65 MHz allows 10 % (360 seconds). It listens before it sends. Restarting the board resets the counter.
+Outside the EU, other rules apply: change `deckChannel()` in `src/core/lora.h` first.
+
 ## Good to know
 - Notes are saved 3 seconds after the last key, and when you leave the note. Up to 50 notes, 4000 letters each.
 - Notes are not encrypted: a person with the board can read them.
@@ -38,7 +50,7 @@ only during a scan, a check or an install.
 - US keyboard layout; no accented letters yet.
 - The scanners never connect to anything. The Bluetooth list shows only Bluetooth LE devices. Many headphones
   use classic Bluetooth, and this chip cannot see that.
-- Typed keys are never sent to the serial port. The LoRa chip stays switched off (held in reset).
+- Typed keys are never sent to the serial port. The LoRa chip is off when the LoRa app is closed.
 
 ## Source
 `src/core` knows nothing about the board: apps draw through `Screen` and ask `Board` for everything.

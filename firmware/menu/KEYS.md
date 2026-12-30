@@ -2,7 +2,7 @@
 
 | Where | Key | What it does |
 |---|---|---|
-| Menu | Up / Down, Enter, or 1-6 | choose and open |
+| Menu | Up / Down, Enter, or 1-7 | choose and open |
 | Everywhere | Esc | go back |
 | Everywhere | PRG button (short press) | back to the menu (in the menu: next item) |
 | Menu, no keyboard | hold PRG for 1 second | open the item |
@@ -13,6 +13,13 @@
 | Wi-Fi, Bluetooth | Up / Down, Enter | choose, show details |
 | Snake | arrows or WASD | move |
 | Snake | Enter or Space | start, pause |
+| LoRa chat | type, Enter / Up, Down / Esc | send / scroll / back |
+| LoRa range test | Enter / A / C | ping / ping every 15 seconds / clear |
+| LoRa sniffer | Left, Right / A | choose the network / change by itself |
+| LoRa sniffer | S / F / C | next SF / next LoRaWAN channel / clear |
+| LoRa sniffer | Up, Down, Enter | choose a packet, show details |
+| LoRa spectrum | Enter | clear the peaks |
+| LoRa, any deck | hold PRG for 3 seconds | first time: antenna is connected; then: ping |
 | Update | Enter | choose; on the "New version" page: install |
 | Update, password | type, Backspace, Enter | write the password and connect |
 | Update, working | Esc | stop |

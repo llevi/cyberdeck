@@ -1,0 +1,324 @@
+#pragma once
+#include "app_notes.h"
+#include "app_scan.h"
+#include "lora.h"
+
+// LoRa playground: chat and range test between decks, a listener for other networks, and a spectrum.
+// It never transmits before the user says that an antenna is connected.
+class LoraApp : public App {
+ public:
+  enum Page { HOME, ASK, CHAT, PING, SNIFFER, DETAIL, SPECTRUM, SETTINGS, NAME, BROKEN };
+  enum State { WAIT, SENT, ARRIVED, SILENT, FAILED, OTHER };
+  struct Line { std::string who, text; State state; uint8_t number; uint32_t at; };
+  struct Heard { LoraPacket p; std::string title; LoraKind kind; uint32_t at; std::string radio; };
+  const char* name() const override { return "LoRa"; }
+
+  void begin(Board& b, uint32_t now) override {
+    if (!id) {
+      id = b.loadNumber("lora_id");
+      if (!id) { while (!id) id = b.random() & 0xFFFF; b.saveNumber("lora_id", id); }
+      speed = b.loadNumber("lora_speed") - 1; if (speed < 0 || speed > 2) speed = 1;
+      me = ascii(b.loadText("lora_name").c_str(), MAX_NAME); if (me.empty()) me = print("Deck%04X", id);
+    }
+    list = List(); out.clear(); reply.clear(); autoPing = wantPing = false; pingAt = 0;
+    for (auto& l : chat) if (l.state == WAIT || l.state == SENT) l.state = SILENT;
+    home(b); (void)now;
+  }
+  void end(Board& b) override { b.loraStop(); }
+  void hold(Board&) override { holdPing = true; }                     // for a deck without a keyboard
+
+  bool key(Board& b, const Key& k, uint32_t now) override {
+    bool enter = k.code == KEY_ENTER && !k.repeat, back = (k.code == KEY_ESC || k.code == KEY_BACK) && !k.repeat;
+    char c = k.ch | 32;
+    switch (page) {
+      case HOME:
+        if (list.key(k, 5)) return true;
+        if (!enter) return false;
+        if (list.sel < 2) { target = list.sel ? PING : CHAT; page = canSend ? target : ASK; unread = page == CHAT ? 0 : unread; }
+        else if (list.sel == 2) { page = SNIFFER; heardList = List(); tune(b, now); }
+        else if (list.sel == 3) { page = SPECTRUM; levels.clear(); step = 0; if (!b.loraStart(SNIFF[2])) page = BROKEN; }
+        else { page = SETTINGS; settings = List(); }
+        return true;
+      case ASK:
+        if (enter && !k.pad) { canSend = true; page = target; if (page == CHAT) unread = 0; } else if (back) page = HOME;
+        return true;
+      case CHAT:
+        if (k.code == KEY_ESC) { if (!k.repeat) page = HOME; return true; }
+        if (k.code == KEY_UP) scroll++;
+        else if (k.code == KEY_DOWN) { if (scroll) scroll--; }
+        else if (k.code == KEY_BACK) { if (!input.empty()) input.pop_back(); }
+        else if (enter && !k.pad) say(now);
+        else if (k.ch >= 32 && k.ch < 127 && !k.ctrl && input.size() < MAX_CHAT) input += k.ch;
+        return true;
+      case PING:
+        if (back) { page = HOME; autoPing = false; }
+        else if (enter) wantPing = true;
+        else if (c == 'a' && !k.repeat) { autoPing = !autoPing; nextPing = now; }
+        else if (c == 'c') sent = answers = 0, results.clear();
+        return true;
+      case SNIFFER:
+        if (heardList.key(k, heard.size())) return true;
+        if (back) { home(b); return true; }
+        if (enter) { if (!heard.empty()) { chosen = heard[heardList.sel]; details(b); page = DETAIL; } return true; }
+        if (k.repeat) return true;
+        if (k.code == KEY_RIGHT) preset = (preset + 1) % SNIFF_COUNT, sf = channel = 0;
+        else if (k.code == KEY_LEFT) preset = (preset + SNIFF_COUNT - 1) % SNIFF_COUNT, sf = channel = 0;
+        else if (c == 's') sf++;
+        else if (c == 'f') channel++;
+        else if (c == 'c') { heard.clear(); return true; }
+        else if (c == 'a') { hopping = !hopping; nextHop = now + HOP; return true; }
+        else return true;
+        hopping = false; tune(b, now);
+        return true;
+      case DETAIL:
+        if (k.code == KEY_UP) { if (top) top--; } else if (k.code == KEY_DOWN) top++;
+        else if (back || enter || k.code == KEY_LEFT) page = SNIFFER;
+        return true;
+      case SPECTRUM:
+        if (back) home(b); else if (enter) levels.clear();
+        return true;
+      case SETTINGS:
+        if (settings.key(k, 2)) return true;
+        if (back) { home(b); return true; }
+        if (enter && settings.sel == 0) { edit = me; page = NAME; }
+        else if (enter) { speed = (speed + 1) % 3; b.saveNumber("lora_speed", speed + 1); }
+        return true;
+      case NAME:
+        if (k.code == KEY_ESC) { if (!k.repeat) page = SETTINGS; }
+        else if (k.code == KEY_BACK) { if (!edit.empty()) edit.pop_back(); }
+        else if (enter && !k.pad) { if (edit.find_first_not_of(' ') != std::string::npos) { me = edit; b.saveText("lora_name", me); page = SETTINGS; } }
+        else if (k.ch >= 32 && k.ch < 127 && !k.ctrl && edit.size() < MAX_NAME) edit += k.ch;
+        return true;
+      case BROKEN: return false;
+    }
+    return false;
+  }
+
+  void tick(Board& b, uint32_t now) override {
+    if (page == BROKEN) return;
+    budget.update(now);
+    if (page == SPECTRUM) { sweep(b); return; }
+    if (holdPing) {
+      holdPing = false;
+      if (page == HOME || page == ASK || page == CHAT || page == PING) { if (canSend) wantPing = true; canSend = true; page = PING; }
+    }
+    LoraPacket p;
+    bool sniffing = page == SNIFFER || page == DETAIL;
+    while (b.loraReceive(p)) if (sniffing) listen(p, now); else if (p.good) take(p, now);
+    if (sniffing) {
+      if (hopping && page == SNIFFER && (int32_t)(now - nextHop) >= 0) {
+        if (preset == SNIFF_COUNT - 1 && ++round % 6) { sf = round; channel = round / 2; } else { preset = (preset + 1) % SNIFF_COUNT; sf = channel = 0; round = 0; }
+        nextHop = now + HOP; tune(b, now);
+      }
+      return;
+    }
+    for (auto& l : chat) if (l.state == SENT && now - l.at > 6000) l.state = SILENT;
+    if (pingAt && now - pingAt > 5000) { pingAt = 0; addResult(print("#%d no answer", pingNumber)); }
+    if (autoPing && (int32_t)(now - nextPing) >= 0) { wantPing = true; nextPing = now + 15000; }
+    transmit(b, now);
+  }
+
+  void draw(Board&, Screen& s, uint32_t now) override {
+    int y = s.barH() + 1, r = s.rowH(SMALL), c = s.cols(SMALL) - 1;
+    bool blink = now / 500 % 2 == 0;
+    switch (page) {
+      case HOME:
+        s.bar("LoRa", canSend ? me : "listening");
+        list.draw(s, 5, NORMAL, [&](int i) {
+          static const char* n[] = {"Chat", "Range test", "Sniffer", "Spectrum", "Settings"};
+          return n[i] + (i == 0 && unread ? " (" + std::to_string(unread) + " new)" : std::string());
+        });
+        break;
+      case BROKEN: s.bar("LoRa", "ERROR"); s.center(s.h() / 2 - 6, "Radio not found"); s.center(s.h() / 2 + 6, "Esc = menu", SMALL); break;
+      case ASK:
+        s.bar("LoRa", "");
+        s.center(y + 2, "868 MHz antenna"); s.center(y + 12, "connected?");
+        s.center(y + 25, "Enter = yes"); s.center(y + 38, "Never send without it!", SMALL);
+        break;
+      case CHAT: {
+        s.bar("Chat", budget.left < 3000 ? "wait" : speedName());
+        std::vector<std::string> rows;
+        for (auto& l : chat) {
+          static const char* mark[] = {" ...", " ...", " (ok)", " (no answer)", " (not sent)", ""};
+          std::string t = l.who + ": " + l.text + mark[l.state];
+          for (auto& w : wrapText(t, c)) if (w.len) rows.push_back(t.substr(w.start, w.len));
+        }
+        int inputY = s.h() - r - 1, fit = (inputY - 1 - y) / r, extra = (int)rows.size() - fit;
+        if (scroll > extra) scroll = extra;
+        if (scroll < 0) scroll = 0;
+        int first = extra > 0 ? extra - scroll : 0;
+        for (int i = 0; i < fit && first + i < (int)rows.size(); i++) s.text(1, y + i * r, rows[first + i].c_str(), SMALL);
+        if (rows.empty()) { s.center(y + r, "Everybody can read this", SMALL); s.center(y + 2 * r, "chat: no secrets!", SMALL); }
+        s.fill(0, inputY - 1, s.w(), 1);
+        std::string shown = (int)input.size() > c - 2 ? input.substr(input.size() - (c - 2)) : input;
+        s.text(1, inputY + 1, (">" + shown + (blink ? "_" : "")).c_str(), SMALL);
+        break;
+      }
+      case PING:
+        s.bar("Range test", autoPing ? "auto" : speedName());
+        s.text(1, y, print("Sent %d, answers %d", sent, answers).c_str(), SMALL);
+        for (size_t i = 0; i < results.size() && i < (size_t)((s.h() - y) / r - 2); i++) s.text(1, y + (i + 1) * r, results[i].c_str(), SMALL);
+        s.center(s.h() - r, "Enter=ping A=auto C=clear", SMALL);
+        break;
+      case SNIFFER:
+        s.bar(tuned.name, hopping ? "auto" : std::to_string(heard.size()));
+        if (heard.empty()) {
+          s.center(y + 1, radioText().c_str(), SMALL); s.center(y + 13, blink ? "Listening" : "Listening.");
+          s.center(s.h() - 2 * r, "Left/Right = network", SMALL); s.center(s.h() - r, "A=auto S=SF F=channel", SMALL);
+          break;
+        }
+        heardList.draw(s, heard.size(), SMALL, [&](int i) { return pad(heard[i].title, c - 6) + (heard[i].p.good ? " " : "!") + right(heard[i].p.rssi, 4); });
+        break;
+      case DETAIL: {
+        int fit = (s.h() - y) / r, most = (int)lines.size() - fit;
+        if (top > most) top = most;
+        if (top < 0) top = 0;
+        s.bar("Packet", print("%us ago", (unsigned)((now - chosen.at) / 1000)));
+        for (int i = 0; i < fit && top + i < (int)lines.size(); i++) s.text(1, y + i * r, lines[top + i].substr(0, c).c_str(), SMALL);
+        break;
+      }
+      case SPECTRUM: {
+        width = s.w();
+        int foot = s.h() - r, high = foot - y - 1, best = -200, at = 0;
+        for (size_t i = 0; i < levels.size() && (int)i < width; i++) {
+          if (levels[i].peak > best) best = levels[i].peak, at = i;
+          int v = height(levels[i].now, high), p = height(levels[i].peak, high);
+          if (v) s.fill(i, foot - v, 1, v);
+          s.fill(i, foot - 1 - p, 1, 1, ACCENT);
+        }
+        s.bar("868 MHz", best > -200 ? print("%.2f %d", hzAt(at) / 1e6, best) : "...");
+        s.text(0, foot, "863", SMALL); s.center(foot, "866.5", SMALL); s.text(s.w() - 3 * s.charW(SMALL), foot, "870", SMALL);
+        break;
+      }
+      case SETTINGS:
+        s.bar("LoRa settings", "");
+        settings.draw(s, 2, NORMAL, [&](int i) { return i ? std::string("Speed: ") + speedName() : "Name: " + me; });
+        s.center(y + 26, "Use the same speed", SMALL); s.center(y + 34, "on both decks", SMALL);
+        break;
+      case NAME:
+        s.bar("Your name", std::to_string(edit.size()) + "/" + std::to_string(MAX_NAME));
+        s.text(2, y + 10, (edit + (blink ? "_" : "")).c_str()); s.center(s.h() - r, "Enter = save", SMALL);
+        break;
+    }
+  }
+
+  Page page = HOME, target = HOME;
+  bool canSend = false, autoPing = false, hopping = false;
+  int id = 0, speed = 1, sent = 0, answers = 0, unread = 0, preset = 0;
+  std::string me, input, edit;
+  std::vector<Line> chat;
+  std::vector<Heard> heard;
+  std::vector<std::string> results, lines;
+  AirBudget budget;
+  LoraConfig tuned = SNIFF[0];
+
+ private:
+  static constexpr uint32_t HOP = 10000;
+  struct Level { int now, peak; };
+  struct Out { std::string data; char type; uint8_t number; uint32_t since; };
+  std::vector<Level> levels;
+  std::vector<Out> out;
+  std::string reply; uint32_t replyAt = 0;
+  List list, settings, heardList;
+  Heard chosen;
+  int scroll = 0, top = 0, step = 0, width = 128, sf = 0, channel = 0, round = 0, pingNumber = 0;
+  uint8_t number = 0;
+  bool wantPing = false, holdPing = false;
+  uint32_t pingAt = 0, nextPing = 0, nextHop = 0, tryAt = 0;
+
+  const char* speedName() const { return speed == 0 ? "fast" : speed == 2 ? "far" : "normal"; }
+  std::string radioText() const { return print("%.3f MHz SF%d BW%g", tuned.hz / 1e6, tuned.sf, tuned.bandwidth / 1e3); }
+  void home(Board& b) { tuned = deckChannel(speed); page = b.loraStart(tuned) ? HOME : BROKEN; }
+  void addResult(const std::string& t) { results.insert(results.begin(), t); if (results.size() > 8) results.pop_back(); }
+
+  void tune(Board& b, uint32_t) {
+    tuned = SNIFF[preset];
+    if (tuned.kind == KIND_LORAWAN) tuned.hz += channel % 3 * 200000;
+    tuned.sf = 7 + (tuned.sf - 7 + sf) % 6;
+    if (!b.loraStart(tuned)) page = BROKEN;
+  }
+  void listen(const LoraPacket& p, uint32_t now) {
+    std::vector<std::string> unused;
+    Heard h{p, p.good ? explain(p.data, tuned.kind, unused) : "damaged", tuned.kind, now, radioText()};
+    heard.insert(heard.begin(), h);
+    if (heardList.sel) heardList.sel++;                                // stay on the same packet
+    if (heard.size() > 40) heard.pop_back();
+    heardList.clamp(heard.size());
+  }
+  void details(Board&) {
+    lines.clear(); top = 0;
+    lines.push_back(print("%d dBm SNR %.0f, %d B", chosen.p.rssi, chosen.p.snr, (int)chosen.p.data.size()));
+    lines.push_back(chosen.radio);
+    std::vector<std::string> more;
+    if (chosen.p.good) explain(chosen.p.data, chosen.kind, more); else more.push_back("Damaged on the way");
+    for (auto& m : more) for (auto& w : wrapText(m, 24)) if (w.len) lines.push_back(m.substr(w.start, w.len));
+    hexLines(chosen.p.data, 6, lines);
+  }
+
+  void say(uint32_t now) {
+    size_t a = input.find_first_not_of(' ');
+    if (a == std::string::npos) return;
+    DeckFrame f; f.type = 'M'; f.from = id; f.number = ++number; f.name = me; f.text = input;
+    chat.push_back({"me", input, WAIT, f.number, now});
+    if (chat.size() > 30) chat.erase(chat.begin());
+    out.push_back({packFrame(f), 'M', f.number, now});
+    input.clear(); scroll = 0;
+  }
+  void take(const LoraPacket& p, uint32_t now) {
+    DeckFrame f;
+    if (!readFrame(p.data, f) || f.from == id) return;
+    if (f.type == 'M') {
+      chat.push_back({f.name, f.text, OTHER, 0, now});
+      if (chat.size() > 30) chat.erase(chat.begin());
+      if (page != CHAT) unread++;
+    }
+    if ((f.type == 'M' || f.type == 'P') && canSend) {                  // answer after a random pause: other decks answer too
+      DeckFrame a; a.type = f.type == 'M' ? 'A' : 'R'; a.from = id; a.to = f.from; a.number = f.number; a.rssi = p.rssi; a.snr = lroundf(p.snr);
+      reply = packFrame(a); replyAt = now + 100 + (id * 31u + f.number * 7u) % 400;
+    }
+    if (f.to != id) return;
+    if (f.type == 'A') for (auto& l : chat) if (l.number == f.number && (l.state == SENT || l.state == SILENT)) l.state = ARRIVED;
+    if (f.type == 'R' && pingAt && f.number == (uint8_t)pingNumber) {
+      pingAt = 0; answers++;
+      addResult(print("#%d there %d here %d", (int)f.number, f.rssi, p.rssi));
+    }
+  }
+  void transmit(Board& b, uint32_t now) {
+    if (b.loraSending() || (int32_t)(now - tryAt) < 0) return;
+    if (wantPing && canSend && !pingAt) {
+      wantPing = false;
+      DeckFrame f; f.type = 'P'; f.from = id; f.number = ++number;
+      out.push_back({packFrame(f), 'P', f.number, now});
+      pingNumber = f.number;
+    }
+    bool answer = !reply.empty() && (int32_t)(now - replyAt) >= 0;
+    if (!canSend || (!answer && out.empty())) return;
+    const std::string& data = answer ? reply : out[0].data;
+    uint32_t ms = airTime(tuned, data.size());
+    int done = -1;                                                      // -1 waits, 0 failed, 1 sent
+    if (budget.left >= ms) {
+      int r = b.loraSend(data);
+      if (r > 0) { budget.take(ms, now); done = 1; }
+      else if (r < 0) done = 0;
+      else tryAt = now + 100 + b.random() % 400;                        // somebody is talking
+    }
+    if (answer) { if (done >= 0 || now - replyAt > 3000) reply.clear(); return; }
+    if (done < 0 && now - out[0].since > 20000) done = 0;
+    if (done < 0) return;
+    if (out[0].type == 'P') { if (done) { sent++; pingAt = now | 1; } else addResult("not sent"); }
+    else for (auto& l : chat) if (l.state == WAIT && l.number == out[0].number) { l.state = done ? SENT : FAILED; l.at = now; }
+    out.erase(out.begin());
+  }
+
+  uint32_t hzAt(int i) const { return 863000000 + (uint64_t)7000000 * i / width; }
+  static int height(int dbm, int high) { int v = (dbm + 120) * high / 70; return v < 0 ? 0 : v > high - 1 ? high - 1 : v; }
+  void sweep(Board& b) {
+    if ((int)levels.size() != width) { levels.assign(width, {-200, -200}); step = 0; }
+    for (int i = 0; i < 4; i++, step = (step + 1) % width) {
+      int v = b.loraLevel(hzAt(step));
+      Level& l = levels[step];
+      l.now = v;
+      l.peak = v > l.peak ? v : l.peak - 1;                             // peaks sink slowly
+    }
+  }
+};

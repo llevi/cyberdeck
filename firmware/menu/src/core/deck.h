@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include "app_notes.h"
 #include "app_scan.h"
+#include "app_lora.h"
 #include "app_snake.h"
 #include "app_update.h"
 

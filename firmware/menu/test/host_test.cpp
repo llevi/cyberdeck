@@ -35,6 +35,15 @@ struct FakeBoard : Board {
   void printNotes() override { storagePrint(); }
   int loadNumber(const char* s) override { return storageNumber(s); }
   void saveNumber(const char* s, int v) override { storageSetNumber(s, v); }
+  std::string loadText(const char* s) override { return storageText(s); }
+  void saveText(const char* s, const std::string& t) override { storageSetText(s, t); }
+  bool radio = false, noRadio = false, sendingNow = false; int busyTimes = 0; LoraConfig cfg = SNIFF[0]; std::vector<LoraPacket> air; std::vector<std::string> sentData;
+  bool loraStart(const LoraConfig& c) override { cfg = c; return radio = !noRadio; }
+  void loraStop() override { radio = false; }
+  bool loraReceive(LoraPacket& p) override { if (!radio || air.empty()) return false; p = air[0]; air.erase(air.begin()); return true; }
+  int loraSend(const std::string& s) override { if (!radio) return -1; if (busyTimes) { busyTimes--; return 0; } sentData.push_back(s); return 1; }
+  bool loraSending() override { return sendingNow; }
+  int loraLevel(uint32_t hz) override { return radio ? (hz > 869400000 && hz < 869650000 ? -62 : hz > 868050000 && hz < 868200000 ? -88 : -112 + (int)(random() % 6)) : -127; }
   uint32_t random() override { return seed = seed * 1103515245u + 12345u, seed >> 8; }
 };
 
@@ -50,7 +59,7 @@ struct BigScreen : Screen {
 };
 
 static u8g2_t g; static uint32_t now = 1000;
-static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd;
+static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
 static void shot(const char* name) {
   d->draw(big, now); CHECK(big.bad == 0);
@@ -90,6 +99,61 @@ static void wrapTest() {
   }
   n++;
 }
+static std::string hex(const char* h) { std::string o; for (; h[0] && h[1]; h += 2) { char t[3] = {h[0], h[1], 0}; o += (char)strtol(t, nullptr, 16); } return o; }
+static void loraCoreTest() {
+  // air times from the Semtech formula, worked out by hand
+  LoraConfig c = SNIFF[3]; CHECK(airTime(c, 51) == 103); c.sf = 12; CHECK(airTime(c, 51) == 2466 && airTime(c, 64) == 2794); c.sf = 9; CHECK(airTime(c, 10) >= 144 && airTime(c, 10) <= 145);
+  AirBudget a; uint32_t t = 5, used = 0; std::vector<std::pair<uint32_t, uint32_t>> sent; a.update(t);
+  for (; t < 3 * 3600000u; t += 37) if (a.take(700, t)) sent.push_back({t, 700});
+  for (size_t i = 0, j = 0; j < sent.size(); j++) { used += 700; while (sent[j].first - sent[i].first > 3600000u) { used -= 700; i++; } if (used > 360000) { printf("too much air time\n"); exit(1); } } n++;
+  AirBudget w; w.last = 0xFFFFFF00u; w.left = 0; w.update(0x100); CHECK(w.left == 512 / 12);                                  // the clock runs over
+  DeckFrame f, g; f.type = 'M'; f.from = 0xBEEF; f.number = 200; f.name = "Anna"; f.text = "hi there"; CHECK(readFrame(packFrame(f), g) && g.from == 0xBEEF && g.number == 200 && g.name == "Anna" && g.text == "hi there");
+  f.type = 'R'; f.to = 0x8001; f.rssi = -131; f.snr = -7; CHECK(readFrame(packFrame(f), g) && g.to == 0x8001 && g.rssi == -128 && g.snr == -7);
+  CHECK(!readFrame("DK", g) && !readFrame(std::string("DK\1M\0\0\0\7ab", 10), g) && !readFrame("hello world", g));
+  std::vector<std::string> l;
+  CHECK(explain(hex("ffffffff78563412efbeadde630800aa0102030405"), KIND_MESHTASTIC, l) == "!12345678>all" && l[3] == "Hops left 3 of 3" && l[5] == "Encrypted: 5 bytes");
+  l.clear(); CHECK(explain(hex("40F17DBE4900020001954378762B11FF0D"), KIND_LORAWAN, l) == "Up 49be7df1" && l[2] == "Counter 2" && l[3] == "Port 1, encrypted");
+  l.clear(); CHECK(explain(hex("00DC0000D07ED5B3701E6FEDF57CEEAF00C886030AF2C9"), KIND_LORAWAN, l) == "Join ee7cf5ed6f1e" && l[1] == "Join 70b3d57ed00000dc" && l[2] == "Dev 00afee7cf5ed6f1e");
+  std::string ad = hex("1100") + std::string(32, '\x5a') + std::string(68, 1) + hex("91") + std::string(8, 2) + "Budapest\xC3\xA9"; l.clear(); CHECK(explain(ad, KIND_MESHCORE, l) == "Advert Budapeste");
+  srand(4); for (int i = 0; i < 200000; i++) { std::string d = i % 3 == 0 ? ad : i % 3 == 1 ? packFrame(f) : std::string(rand() % 60, 0); for (auto& ch : d) if (i % 3 == 2 || rand() % 12 == 0) ch = rand(); d.resize(rand() % (d.size() + 1)); l.clear(); explain(d, (LoraKind)(rand() % 4), l); hexLines(d, 6, l); }
+}
+static void run(LoraApp& x, FakeBoard& bx, LoraApp& y, FakeBoard& by, int ms, bool link = true) {      // two decks in one room
+  for (int i = 0; i < ms; i += 20) {
+    now += 20; x.tick(bx, now); y.tick(by, now);
+    for (auto& s : bx.sentData) if (link && by.radio) by.air.push_back({s, -71, 8.5f, true}); bx.sentData.clear();
+    for (auto& s : by.sentData) if (link && bx.radio) bx.air.push_back({s, -74, 7.2f, true}); by.sentData.clear();
+  }
+}
+static void loraAppTest() {
+  static FakeBoard far; static LoraApp other; far.seed = 99;
+  LittleFS.files.erase("/lora_id"); menuOpen('4'); CHECK(d->current() == &lora && b.radio && b.cfg.kind == KIND_DECK); shot("50-lora");
+  LittleFS.files.erase("/lora_id"); other.begin(far, now); CHECK(other.id && other.id != lora.id); other.me = "Bela";
+  // nothing is sent before the antenna question is answered
+  far.air.push_back({packFrame([] { DeckFrame f; f.type = 'P'; f.from = 1; f.number = 1; return f; }()), -50, 5, true}); run(lora, b, other, far, 2000); CHECK(far.sentData.empty() && other.budget.left == AirBudget::FULL);
+  press(KEY_ENTER); CHECK(lora.page == LoraApp::ASK); shot("51-antenna"); d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(!lora.canSend); press(KEY_ESC); CHECK(lora.page == LoraApp::HOME && !lora.canSend);
+  press(KEY_ENTER); press(KEY_ENTER); CHECK(lora.page == LoraApp::CHAT && lora.canSend); shot("52-chat-empty");
+  type("Hello deck!"); shot("53-typing"); press(KEY_ENTER); run(lora, b, other, far, 7000); CHECK(other.chat.size() == 1 && other.chat[0].text == "Hello deck!" && other.unread == 1 && lora.chat[0].state == LoraApp::SILENT);
+  other.canSend = true; type("Are you there?"); press(KEY_ENTER); b.busyTimes = 3; run(lora, b, other, far, 4000); CHECK(lora.chat[1].state == LoraApp::ARRIVED);
+  Key e; e.code = KEY_ENTER; other.key(far, e, now); CHECK(other.page == LoraApp::CHAT && other.unread == 0); for (char ch : std::string("Yes! The range is really good here in the garden.")) { Key k; k.code = 4; k.ch = ch; other.key(far, k, now); } other.key(far, e, now); run(lora, b, other, far, 3000);
+  CHECK(lora.chat.size() == 3 && lora.chat[2].who == "Bela" && other.chat[2].state == LoraApp::ARRIVED); type("Super"); shot("54-chat");
+  press(KEY_UP); press(KEY_UP); press(KEY_UP); press(KEY_UP); shot("55-chat-up"); type(std::string(200, 'w').c_str()); CHECK(lora.input.size() == 100); shot("56-long"); press(KEY_ENTER); run(lora, b, other, far, 7000, false); CHECK(lora.chat.back().state == LoraApp::SILENT); shot("57-no-answer");
+  press(KEY_ESC); CHECK(lora.page == LoraApp::HOME);
+  press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::PING); press(KEY_ENTER); run(lora, b, other, far, 3000); CHECK(lora.sent == 1 && lora.answers == 1);
+  press(4, 'a'); run(lora, b, other, far, 31000); CHECK(lora.sent == 4 && lora.answers == 4); run(lora, b, other, far, 21000, false); CHECK(lora.answers == 4); shot("58-ping"); press(KEY_ESC); CHECK(!lora.autoPing);
+  d->buttonHold(); run(lora, b, other, far, 3000); CHECK(lora.page == LoraApp::PING && lora.answers == 5); press(KEY_ESC);
+  // sniffer
+  press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::SNIFFER && b.cfg.kind == KIND_MESHTASTIC && b.cfg.sync == 0x2B); shot("59-sniffer");
+  b.air.push_back({hex("ffffffff78563412efbeadde630800aa0102030405"), -104, -11.5f, true}); d->tick(now); b.air.push_back({"noise", -119, -18, false}); d->tick(now); CHECK(lora.heard.size() == 2 && lora.heard[1].title == "!12345678>all");
+  press(KEY_LEFT); CHECK(b.cfg.kind == KIND_LORAWAN && b.cfg.sync == 0x34); press(9, 'f'); CHECK(b.cfg.hz == 868300000); press(9, 's'); CHECK(b.cfg.sf == 8); b.air.push_back({hex("40F17DBE4900020001954378762B11FF0D"), -97, 3, true}); d->tick(now);
+  press(KEY_LEFT); b.air.push_back({hex("1100") + std::string(32, 'Z') + std::string(68, 1) + hex("81") + "Budapest-01", -88, 6, true}); d->tick(now); shot("60-heard");
+  press(KEY_ENTER); shot("61-detail"); press(KEY_DOWN); press(KEY_DOWN); press(KEY_DOWN); press(KEY_DOWN); shot("62-hex"); press(KEY_ESC);
+  press(4, 'a'); size_t kinds = 0; uint32_t seen = 0; for (int i = 0; i < 12000; i++) { now += 20; d->tick(now); if (!(seen >> b.cfg.kind & 1)) { seen |= 1 << b.cfg.kind; kinds++; } } CHECK(lora.hopping && kinds == 3 && b.sentData.empty()); shot("63-auto"); press(KEY_ESC); CHECK(b.cfg.kind == KIND_DECK);
+  // spectrum, settings, broken radio
+  press(KEY_DOWN); press(KEY_ENTER); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); CHECK(lora.page == LoraApp::SPECTRUM); shot("64-spectrum"); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); d->draw(*s, now); shot("64-spectrum"); press(KEY_ESC);
+  press(KEY_DOWN); press(KEY_ENTER); shot("65-settings"); press(KEY_ENTER); for (int i = 0; i < 12; i++) press(KEY_BACK, 0); type("Levi deck 12"); CHECK(lora.edit.size() == 10); shot("66-name"); press(KEY_ENTER); press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.speed == 2); press(KEY_ESC); CHECK(b.cfg.sf == 11);
+  d->button(now); CHECK(!d->current() && !b.radio); b.noRadio = true; menuOpen('4'); CHECK(lora.page == LoraApp::BROKEN); shot("67-no-radio"); press(KEY_ESC); CHECK(!d->current()); b.noRadio = false;
+  LoraApp again; again.begin(b, now); CHECK(again.me == "Levi deck " && again.speed == 2 && again.id == other.id && !again.canSend);
+}
 static void updateTest() {
   int v[3]; CHECK(versionNumbers(DECK_VERSION, v));
   CHECK(isNewer("1.10", "1.9") && isNewer("2", "1.9.9") && isNewer("1.1.1", "1.1") && !isNewer("1.1", "1.1.0") && !isNewer("1.0", "1.1") && !isNewer("1.x", "1.0") && !isNewer("", "1") && !isNewer("1..2", "1") && !isNewer("99999", "1"));
@@ -102,7 +166,7 @@ static void updateTest() {
 }
 static void updateAppTest() {
   b.nets = {net("Guest", -40, 1, "open", 1), net("", -41, 1, "WPA2", 2), net("Otthon-2.4G", -50, 6, "WPA2", 3), net("Otthon-2.4G", -60, 11, "WPA2", 4), net("Office", -70, 6, "Ent.", 5)};
-  menuOpen('6'); shot("30-update"); press(KEY_ENTER); CHECK(upd.page == UpdateApp::PICK && b.wifiOn); b.fresh = true; d->tick(now); CHECK(upd.nets.size() == 3); shot("31-pick");
+  menuOpen('7'); shot("30-update"); press(KEY_ENTER); CHECK(upd.page == UpdateApp::PICK && b.wifiOn); b.fresh = true; d->tick(now); CHECK(upd.nets.size() == 3); shot("31-pick");
   press(KEY_END); press(KEY_ENTER); CHECK(upd.page == UpdateApp::PICK); shot("32-ent"); press(KEY_UP); press(KEY_ENTER); CHECK(upd.page == UpdateApp::PASSWORD && !b.wifiOn);
   type("Abc 12"); press(KEY_ENTER); CHECK(b.checks == 0); type("#x"); press(KEY_BACK); type("yz"); shot("33-password"); press(KEY_ENTER);
   CHECK(b.useName == "Otthon-2.4G" && b.usePass == "Abc 12#yz" && b.checks == 1 && upd.password.empty()); shot("34-connecting");
@@ -110,23 +174,23 @@ static void updateAppTest() {
   press(KEY_HOME); press(KEY_ENTER); CHECK(b.checks == 2 && upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; b.ni.version = "1.2"; shot("38-found");
   press(KEY_ENTER, 0, true); d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(b.installs == 0); press(KEY_ENTER); CHECK(b.installs == 1); b.ni.percent = 62; shot("39-install");
   press(KEY_ENTER); CHECK(b.installs == 1); b.ni.state = NET_DONE; d->tick(now); shot("40-done"); press(KEY_ESC); CHECK(upd.page == UpdateApp::WORK && b.restarts == 0); now += 2600; d->tick(now); CHECK(b.restarts == 1);
-  d->button(now); b.ni.state = NET_IDLE; menuOpen('6'); press(KEY_ENTER); b.ni.state = NET_ERROR; b.ni.problem = "check the password"; shot("41-error"); press(KEY_ENTER);
+  d->button(now); b.ni.state = NET_IDLE; menuOpen('7'); press(KEY_ENTER); b.ni.state = NET_ERROR; b.ni.problem = "check the password"; shot("41-error"); press(KEY_ENTER);
   press(KEY_ENTER); int st = b.stops; d->button(now); CHECK(b.stops == st + 1);                                      // leaving stops the job
-  menuOpen('6'); press(KEY_DOWN); press(KEY_ENTER); b.fresh = true; d->tick(now); press(KEY_HOME); press(KEY_ENTER); CHECK(b.useName == "Guest" && b.usePass.empty() && upd.page == UpdateApp::WORK); press(KEY_ESC);
+  menuOpen('7'); press(KEY_DOWN); press(KEY_ENTER); b.fresh = true; d->tick(now); press(KEY_HOME); press(KEY_ENTER); CHECK(b.useName == "Guest" && b.usePass.empty() && upd.page == UpdateApp::WORK); press(KEY_ESC);
   press(KEY_DOWN); press(KEY_DOWN); press(KEY_END); press(KEY_ENTER); CHECK(upd.page == UpdateApp::FORGET); shot("42-forget"); press(KEY_ESC); CHECK(!b.ni.ssid.empty()); press(KEY_ENTER); press(KEY_ENTER); CHECK(b.ni.ssid.empty());
-  menuOpen('6'); press(KEY_DOWN); press(KEY_ENTER); CHECK(b.wifiOn); d->button(now); CHECK(!b.wifiOn);
+  menuOpen('7'); press(KEY_DOWN); press(KEY_ENTER); CHECK(b.wifiOn); d->button(now); CHECK(!b.wifiOn);
 }
 int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
-  storageTest(); wrapTest(); updateTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&snake, (App*)&kbApp, (App*)&upd}) d->add(a);
+  storageTest(); wrapTest(); updateTest(); loraCoreTest();
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd}) d->add(a);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
   b.kb.link = LINK_READY; b.kb.name = "Mini Keyboard"; b.kb.battery = 85; d->tick(now); CHECK(!d->current()); shot("03-menu");
   // menu keys
-  press(KEY_UP); CHECK(d->menu.sel == 5); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
+  press(KEY_UP); CHECK(d->menu.sel == 6); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
   d->button(now); CHECK(d->menu.sel == 1); d->buttonOpen(now); CHECK(d->current() == &wifi && b.wifiOn); d->button(now); CHECK(!d->current() && !b.wifiOn);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
@@ -163,7 +227,7 @@ int main() {
   menuOpen('3'); d->tick(now); CHECK(bt.devices.size() == 3 && bt.devices[0].name == "Watch 5"); shot("16-bt"); press(KEY_ENTER); shot("17-bt-detail");
   b.devs.clear(); now += 1100; d->tick(now); press(KEY_ESC); shot("18-bt-empty"); press(KEY_ESC); CHECK(!b.btOn);
   // Snake: play many games with random keys, on both screen sizes
-  menuOpen('4'); shot("19-snake"); press(KEY_ENTER); CHECK(snake.state == SnakeApp::RUN); d->draw(*s, now);
+  menuOpen('5'); shot("19-snake"); press(KEY_ENTER); CHECK(snake.state == SnakeApp::RUN); d->draw(*s, now);
   int most = 0, games = 0;
   for (int i = 0; i < 300000; i++) {
     if (snake.state == SnakeApp::OVER) { games++; most = std::max(most, snake.score); if (games == 3) shot("21-snake-over"); d->draw(games & 1 ? (Screen&)big : (Screen&)*s, now); press(KEY_ENTER); }
@@ -179,9 +243,9 @@ int main() {
   b.kb.link = LINK_SEARCH; d->tick(now); CHECK(snake.state == SnakeApp::PAUSE); shot("22-lost-keyboard");
   d->button(now); CHECK(!d->current()); shot("23-menu-no-keyboard"); b.kb.link = LINK_READY;
   // keyboard page
-  menuOpen('5'); shot("24-keyboard"); press(9, 'F'); shot("25-forget"); press(9, 'f', true); press(KEY_ESC); CHECK(b.forgot == 0); press(9, 'f'); press(KEY_ENTER); CHECK(b.forgot == 1); d->buttonHold(); CHECK(b.forgot == 2);
+  menuOpen('6'); shot("24-keyboard"); press(9, 'F'); shot("25-forget"); press(9, 'f', true); press(KEY_ESC); CHECK(b.forgot == 0); press(9, 'f'); press(KEY_ENTER); CHECK(b.forgot == 1); d->buttonHold(); CHECK(b.forgot == 2);
   b.kb.link = LINK_FAILED; b.kb.problem = "pairing failed"; shot("26-failed"); b.kb.link = LINK_READY;
-  updateAppTest();
+  updateAppTest(); loraAppTest();
   // storage error page
   LittleFS.mountable = false; memcpy(flashStart + 8, "littlefs", 8); storageBegin(); menuOpen('1'); shot("27-storage-error"); press(KEY_ENTER); press(0x11, 'n'); type("abc"); CHECK(!notes.editing);
   // random keys everywhere
@@ -191,6 +255,7 @@ int main() {
     int r = rand() % 20;
     if (r < 13) press(some[rand() % 14], 0, rand() % 4 == 0); else if (r < 17) press(4, 32 + rand() % 95); else if (r == 17) d->pointer(rand() % 200 - 100, rand() % 200 - 100, rand() % 3 - 1, rand() % 4, now); else if (r == 18) d->button(now); else { b.kb.link = (Link)(rand() % 5); b.ni.state = (NetState)(rand() % 8); b.ni.percent = rand() % 101; b.ni.ssid = rand() % 2 ? "Home" : ""; }
     if (rand() % 8 == 0) b.fresh = true;
+    if (rand() % 9 == 0) { std::string x(rand() % 80, 0); for (auto& ch : x) ch = rand(); b.air.push_back({x, -rand() % 130, 1, rand() % 5 > 0}); } b.sentData.clear(); if (rand() % 6 == 0) b.busyTimes = rand() % 3;
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }
   CHECK(big.bad == 0);

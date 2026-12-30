@@ -1,10 +1,11 @@
 // Deck: start menu with notes, scanners and Snake for the Heltec WiFi LoRa 32 V3,
-// controlled with a Bluetooth LE keyboard. No LoRa code; the LoRa chip is held in reset.
+// controlled with a Bluetooth LE keyboard. The LoRa chip is off (in reset) while no LoRa page is open.
 #include <Arduino.h>
 #include <U8g2lib.h>
 #include <WiFi.h>
 #include <esp_wifi.h>
 #include "ble.h"
+#include "lora.h"
 #include "net.h"
 #include "storage.h"
 #include "core/deck.h"
@@ -12,7 +13,7 @@
 
 // Heltec schematic HTIT-WB32LAF_V3.2
 constexpr int PIN_SDA = 17, PIN_SCL = 18, PIN_OLED_RST = 21, PIN_VEXT = 36;   // Vext: LOW = OLED power on
-constexpr int PIN_BUTTON = 0, PIN_LORA_NSS = 8, PIN_LORA_RST = 12;
+constexpr int PIN_BUTTON = 0;
 
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, PIN_OLED_RST, PIN_SCL, PIN_SDA);
 
@@ -47,6 +48,14 @@ class HeltecBoard : public Board {
   void printNotes() override { storagePrint(); }
   int loadNumber(const char* n) override { return storageNumber(n); }
   void saveNumber(const char* n, int v) override { storageSetNumber(n, v); }
+  std::string loadText(const char* n) override { return storageText(n); }
+  void saveText(const char* n, const std::string& t) override { storageSetText(n, t); }
+  bool loraStart(const LoraConfig& c) override { return ::loraStart(c); }
+  void loraStop() override { ::loraStop(); }
+  bool loraReceive(LoraPacket& p) override { return ::loraReceive(p); }
+  int loraSend(const std::string& d) override { return ::loraSend(d); }
+  bool loraSending() override { return ::loraSending(); }
+  int loraLevel(uint32_t hz) override { return ::loraLevel(hz); }
   uint32_t random() override { return esp_random(); }
 
   // Scan again and again while the list is open. Never joins a network.
@@ -90,7 +99,7 @@ class HeltecBoard : public Board {
 static HeltecBoard board;
 static OledScreen screen(oled.getU8g2());
 static Deck deck(board);
-static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp;
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp;
 static Repeater repeater;
 static bool caps = false;
 
@@ -146,8 +155,7 @@ static void readSerial() {      // type "notes" in a serial monitor to get all n
 }
 
 void setup() {
-  pinMode(PIN_LORA_NSS, OUTPUT); digitalWrite(PIN_LORA_NSS, HIGH);
-  pinMode(PIN_LORA_RST, OUTPUT); digitalWrite(PIN_LORA_RST, LOW);
+  loraHold();
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   Serial.begin(115200);
   pinMode(PIN_VEXT, OUTPUT); digitalWrite(PIN_VEXT, LOW);
@@ -159,7 +167,7 @@ void setup() {
   storageBegin();
   netBegin();
   bleBegin();
-  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp);
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
 }

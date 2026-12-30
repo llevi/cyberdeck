@@ -88,5 +88,7 @@ void storagePrint() {
   }
   Serial.println("\n===== end =====");
 }
+std::string storageText(const char* name) { std::string t; return ready && readFile((std::string("/") + name).c_str(), t) ? t : ""; }
+void storageSetText(const char* name, const std::string& text) { if (ready) writeFile((std::string("/") + name).c_str(), text); }
 int storageNumber(const char* name) { std::string t; return ready && readFile((std::string("/") + name).c_str(), t) ? atoi(t.c_str()) : 0; }
 void storageSetNumber(const char* name, int value) { if (ready) writeFile((std::string("/") + name).c_str(), std::to_string(value)); }

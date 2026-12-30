@@ -14,7 +14,7 @@ LoRa NSS 8, RST 12; USB serial (UART0) 43 / 44.
 ## What is in this repo
 | Folder | What it is | Tested on the real board |
 |---|---|---|
-| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, Snake, Update | 1.0 yes; 1.1 and updates over Wi-Fi not yet |
+| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update | yes, but LoRa (new in 1.2) not yet |
 | `firmware/ble-test` | Keyboard and touchpad test 1.0 | yes |
 | `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED | yes, both |
 | `ota` | The newest deck menu, for updates over Wi-Fi | see above |
@@ -32,16 +32,14 @@ If Connect fails: hold PRG, press and release RST, release PRG, try again.
 
 | File | Address | Keyboard pairing | Notes |
 |---|---|---|---|
-| `deck-menu-1.1.bin` | `0x0` | erased | kept |
-| `deck-menu-1.1-update-0x10000.bin` (only over deck menu 1.0) | `0x10000` | kept | kept |
+| `deck-menu-1.2-usb-0x0.bin` | `0x0` | erased | kept |
 | `deck-test-1.0.bin` | `0x0` | erased | not touched |
 | `esp-sdr-esp32s3-uart-921600.bin` | `0x0` | erased | not touched |
 | `esp-sdr-heltec-v3-oled.bin` | `0x0` | erased | not touched |
 
-Check a file: run `sha256sum -c SHA256SUMS` in its folder, or compare with this list:
+Compare the result of `sha256sum` with this list:
 
-    d52a8464b7f93b20c2031fc771a591c28769429d84742e8336af312f1239d6bc  deck-menu-1.1-update-0x10000.bin
-    b0edecff6c530a0111c050f3464b180b109908962c0a61708996d454c3c748c5  deck-menu-1.1.bin
+    d880c13156d3ee84f3b85e3a5cad44e8c2d3eae34fb37c4cc2d9d27dad89644a  deck-menu-1.2-usb-0x0.bin
     368d3030d93d79eae9bd2c77dabb6f42215e6ea0e79dbde7422385c2bb765abd  deck-test-1.0.bin
     b43928f127db851e750e97d2b29596347037ddddcca2e799fec0e538705907a9  esp-sdr-esp32s3-uart-921600.bin
     87632bdb55988d08ab9422d04897899ed072979d65664a98aed686425f9b69eb  esp-sdr-heltec-v3-oled.bin
@@ -58,7 +56,8 @@ PRG button = back to the menu.
   logs in this repo. The deck menu does not log keys.
 - The Wi-Fi and Bluetooth scanners only listen and scan. They do not connect, disturb or attack anything.
   Only **Update** joins a Wi-Fi network: the one you choose.
-- LoRa is not used yet; its chip is held in reset by our own firmware.
+- LoRa: connect an 868 MHz antenna before you send anything. The chat is not encrypted, and the sniffer does not
+  decrypt anything. The settings follow the EU rules for 869.4-869.65 MHz.
 
 ## Licenses
 `firmware/esp-sdr` is GPL-3.0-or-later (from ESP-SDR by ESPARGOS). The other folders have no license yet.

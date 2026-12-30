@@ -6,6 +6,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "screen.h"
+#include "lora.h"
 
 enum : uint8_t {  // HID usage numbers
   KEY_ENTER = 0x28, KEY_ESC = 0x29, KEY_BACK = 0x2A, KEY_TAB = 0x2B, KEY_SPACE = 0x2C,
@@ -56,6 +57,14 @@ class Board {
   virtual void printNotes() = 0;                               // to the serial port
   virtual int  loadNumber(const char* name) = 0;
   virtual void saveNumber(const char* name, int value) = 0;
+  virtual std::string loadText(const char* name) = 0;
+  virtual void saveText(const char* name, const std::string& text) = 0;
+  virtual bool loraStart(const LoraConfig& c) = 0;             // starts to listen; false = no radio
+  virtual void loraStop() = 0;
+  virtual bool loraReceive(LoraPacket& p) = 0;
+  virtual int  loraSend(const std::string& data) = 0;          // 1 started, 0 channel busy, -1 error
+  virtual bool loraSending() = 0;
+  virtual int  loraLevel(uint32_t hz) = 0;                     // dBm
   virtual uint32_t random() = 0;
 };
 
