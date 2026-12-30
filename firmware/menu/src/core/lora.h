@@ -19,6 +19,7 @@ static const LoraConfig SNIFF[] = {
   {"MeshCore EU", KIND_MESHCORE, 869618000, 62500, 8, 8, 0x12, 16},
   {"LoRaWAN", KIND_LORAWAN, 868100000, 125000, 7, 5, 0x34, 8},
 };
+static const LoraConfig SPECTRUM_RADIO = {"Spectrum", KIND_DECK, 866500000, 125000, 7, 5, 0x12, 8};
 constexpr int SNIFF_COUNT = sizeof SNIFF / sizeof *SNIFF;
 
 // Milliseconds on the air (Semtech formula, with header and CRC).

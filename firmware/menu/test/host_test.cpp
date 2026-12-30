@@ -37,13 +37,13 @@ struct FakeBoard : Board {
   void saveNumber(const char* s, int v) override { storageSetNumber(s, v); }
   std::string loadText(const char* s) override { return storageText(s); }
   void saveText(const char* s, const std::string& t) override { storageSetText(s, t); }
-  bool radio = false, noRadio = false, sendingNow = false; int busyTimes = 0; LoraConfig cfg = SNIFF[0]; std::vector<LoraPacket> air; std::vector<std::string> sentData;
+  int flat = 0; bool radio = false, noRadio = false, sendingNow = false; int busyTimes = 0; LoraConfig cfg = SNIFF[0]; std::vector<LoraPacket> air; std::vector<std::string> sentData;
   bool loraStart(const LoraConfig& c) override { cfg = c; return radio = !noRadio; }
   void loraStop() override { radio = false; }
   bool loraReceive(LoraPacket& p) override { if (!radio || air.empty()) return false; p = air[0]; air.erase(air.begin()); return true; }
   int loraSend(const std::string& s) override { if (!radio) return -1; if (busyTimes) { busyTimes--; return 0; } sentData.push_back(s); return 1; }
   bool loraSending() override { return sendingNow; }
-  int loraLevel(uint32_t hz) override { return radio ? (hz > 869400000 && hz < 869650000 ? -62 : hz > 868050000 && hz < 868200000 ? -88 : -112 + (int)(random() % 6)) : -127; }
+  int loraLevel(uint32_t hz) override { return radio ? flat ? flat : (hz > 869400000 && hz < 869550000 ? -62 : hz > 868050000 && hz < 868200000 ? -95 : -123 + (int)(random() % 5)) : -127; }
   uint32_t random() override { return seed = seed * 1103515245u + 12345u, seed >> 8; }
 };
 
@@ -139,7 +139,7 @@ static void loraAppTest() {
   press(KEY_UP); press(KEY_UP); press(KEY_UP); press(KEY_UP); shot("55-chat-up"); type(std::string(200, 'w').c_str()); CHECK(lora.input.size() == 100); shot("56-long"); press(KEY_ENTER); run(lora, b, other, far, 7000, false); CHECK(lora.chat.back().state == LoraApp::SILENT); shot("57-no-answer");
   press(KEY_ESC); CHECK(lora.page == LoraApp::HOME);
   press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::PING); press(KEY_ENTER); run(lora, b, other, far, 3000); CHECK(lora.sent == 1 && lora.answers == 1);
-  press(4, 'a'); run(lora, b, other, far, 31000); CHECK(lora.sent == 4 && lora.answers == 4); run(lora, b, other, far, 21000, false); CHECK(lora.answers == 4); shot("58-ping"); press(KEY_ESC); CHECK(!lora.autoPing);
+  press(4, 'a'); run(lora, b, other, far, 21000); CHECK(lora.sent == 4 && lora.answers == 4); run(lora, b, other, far, 21000, false); CHECK(lora.answers == 4); shot("58-ping"); press(KEY_ESC); CHECK(!lora.autoPing);
   // sniffer
   press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.page == LoraApp::SNIFFER && b.cfg.kind == KIND_MESHTASTIC && b.cfg.sync == 0x2B); shot("59-sniffer");
   b.air.push_back({hex("ffffffff78563412efbeadde630800aa0102030405"), -104, -11.5f, true}); d->tick(now); b.air.push_back({"noise", -119, -18, false}); d->tick(now); CHECK(lora.heard.size() == 2 && lora.heard[1].title == "!12345678>all");
@@ -148,7 +148,8 @@ static void loraAppTest() {
   press(KEY_ENTER); shot("61-detail"); press(KEY_DOWN); press(KEY_DOWN); press(KEY_DOWN); press(KEY_DOWN); shot("62-hex"); press(KEY_ESC);
   press(4, 'a'); size_t kinds = 0; uint32_t seen = 0; for (int i = 0; i < 12000; i++) { now += 20; d->tick(now); if (!(seen >> b.cfg.kind & 1)) { seen |= 1 << b.cfg.kind; kinds++; } } CHECK(lora.hopping && kinds == 3 && b.sentData.empty()); shot("63-auto"); press(KEY_ESC); CHECK(b.cfg.kind == KIND_DECK);
   // spectrum, settings, broken radio
-  press(KEY_DOWN); press(KEY_ENTER); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); CHECK(lora.page == LoraApp::SPECTRUM); shot("64-spectrum"); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); d->draw(*s, now); shot("64-spectrum"); press(KEY_ESC);
+  press(KEY_DOWN); press(KEY_ENTER); d->draw(*s, now); for (int i = 0; i < 100; i++) d->tick(now += 12); CHECK(lora.page == LoraApp::SPECTRUM); shot("64-spectrum"); auto lit = [] { int c = 0; uint8_t* p = u8g2_GetBufferPtr(&g); for (int x = 0; x < 128; x++) for (int y = 40; y < 55; y++) c += p[y / 8 * 128 + x] >> (y & 7) & 1; return c; }; CHECK(lit() > 200);
+  b.flat = -119; press(KEY_ENTER); for (int i = 0; i < 100; i++) d->tick(now += 12); shot("64b-quiet"); CHECK(lit() > 200); b.flat = -127; press(KEY_ENTER); for (int i = 0; i < 100; i++) d->tick(now += 12); shot("64c-no-data"); b.flat = 0; press(KEY_ESC);
   press(KEY_DOWN); press(KEY_ENTER); shot("65-settings"); press(KEY_ENTER); for (int i = 0; i < 12; i++) press(KEY_BACK, 0); type("Levi deck 12"); CHECK(lora.edit.size() == 10); shot("66-name"); press(KEY_ENTER); press(KEY_DOWN); press(KEY_ENTER); CHECK(lora.speed == 2); press(KEY_ESC); CHECK(b.cfg.sf == 11);
   d->toMenu(); CHECK(!d->current() && !b.radio); b.noRadio = true; menuOpen('4'); CHECK(lora.page == LoraApp::BROKEN); shot("67-no-radio"); press(KEY_ESC); CHECK(!d->current()); b.noRadio = false;
   LoraApp again; again.begin(b, now); CHECK(again.me == "Levi deck " && again.speed == 2 && again.id == other.id && !again.canSend);
@@ -171,7 +172,7 @@ static void oneButtonTest() {                                             // the
   D(); CHECK(lora.page == LoraApp::ASK); shot("71-prg-antenna"); L(); CHECK(lora.page == LoraApp::HOME && !lora.canSend); D(); D(); CHECK(lora.page == LoraApp::CHAT && lora.canSend);
   for (int i = 0; i < 9; i++) { DeckFrame f; f.type = 'M'; f.from = 7; f.number = i; f.name = "Levi"; f.text = "Message number " + std::to_string(i); b.air.push_back({packFrame(f), -29, 9, true}); } d->tick(now); shot("72-prg-chat", false); auto pic = [] { return std::string((char*)u8g2_GetBufferPtr(&g), 1024); }; std::string newest = pic();
   D(); CHECK(lora.chat.size() == 9 && lora.input.empty()); for (int i = 0; i < 4; i++) { C(); shot("73-prg-older", false); CHECK(pic() != newest); } C(); d->draw(*s, now); CHECK(pic() == newest); L(); CHECK(lora.page == LoraApp::HOME);
-  C(); D(); CHECK(lora.page == LoraApp::PING); b.sentData.clear(); D(); now += 500; d->tick(now); d->tick(now += 600); CHECK(!b.sentData.empty()); shot("74-prg-ping"); L();
+  C(); D(); CHECK(lora.page == LoraApp::PING); b.sentData.clear(); D(); now += 500; d->tick(now); d->tick(now += 600); CHECK(!b.sentData.empty()); C(); CHECK(lora.autoPing); C(); CHECK(!lora.autoPing); shot("74-prg-ping"); L();
   C(); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hopping); shot("75-prg-sniffer"); L(); C(); D(); CHECK(lora.page == LoraApp::SPECTRUM); L(); L(); CHECK(!d->current() && !b.radio);
   LittleFS.files["/n/00099.txt"] = "Line one\nLine two\nLine three"; while (d->menu.sel != 0) C(); D(); C(); D(); CHECK(notes.editing && notes.id == 99); std::string was = notes.text; for (int i = 0; i < 9; i++) { C(); D(); } CHECK(notes.text == was && !notes.dirty); L(); CHECK(!notes.editing && d->current() == &notes); L(); CHECK(!d->current());
   while (d->menu.sel != 6) C(); b.ni = NetInfo(); b.ni.ssid = "Home"; int installs = b.installs; D(); D(); CHECK(upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; D(); CHECK(b.installs == installs + 1); L(); L(); b.ni = NetInfo(); CHECK(!d->current());

@@ -12,7 +12,7 @@
 | Snake | arrows or WASD | move |
 | Snake | Enter or Space | start, pause |
 | LoRa chat | type, Enter / Up, Down / Esc | send / scroll / back |
-| LoRa range test | Enter / A / C | ping / ping every 15 seconds / clear |
+| LoRa range test | Enter / A / C | ping / ping every 10 seconds / clear |
 | LoRa sniffer | Left, Right / A | choose the network / change by itself |
 | LoRa sniffer | S / F / C | next SF / next LoRaWAN channel / clear |
 | LoRa sniffer | Up, Down, Enter | choose a packet, show details |
@@ -29,7 +29,7 @@ No Esc key on your keyboard? Use the right touchpad button, or hold PRG.
 
 | Press | What it does |
 |---|---|
-| click | next item (in a text: next lines; in the LoRa chat: older messages) |
+| click | next item (in a text: next lines; LoRa chat: older messages; range test: automatic pings) |
 | double click | open, or "yes" |
 | long press (more than half a second) | back |
 

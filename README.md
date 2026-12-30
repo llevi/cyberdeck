@@ -32,14 +32,14 @@ If Connect fails: hold PRG, press and release RST, release PRG, try again.
 
 | File | Address | Keyboard pairing | Notes |
 |---|---|---|---|
-| `deck-menu-1.3-usb-0x0.bin` | `0x0` | erased | kept |
+| `deck-menu-1.3.1-usb-0x0.bin` | `0x0` | erased | kept |
 | `deck-test-1.0.bin` | `0x0` | erased | not touched |
 | `esp-sdr-esp32s3-uart-921600.bin` | `0x0` | erased | not touched |
 | `esp-sdr-heltec-v3-oled.bin` | `0x0` | erased | not touched |
 
 Compare the result of `sha256sum` with this list:
 
-    e4bf12b85251fe4fc5f8f20d00f456a497abd4578dc7f9cd4adbaf23cc76b7f9  deck-menu-1.3-usb-0x0.bin
+    2e7956cc3c4e49811ad724881cc57b54da9bbf915707b9199c22cdc065a01c1e  deck-menu-1.3.1-usb-0x0.bin
     368d3030d93d79eae9bd2c77dabb6f42215e6ea0e79dbde7422385c2bb765abd  deck-test-1.0.bin
     b43928f127db851e750e97d2b29596347037ddddcca2e799fec0e538705907a9  esp-sdr-esp32s3-uart-921600.bin
     87632bdb55988d08ab9422d04897899ed072979d65664a98aed686425f9b69eb  esp-sdr-heltec-v3-oled.bin

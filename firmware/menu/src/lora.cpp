@@ -8,14 +8,18 @@ constexpr int POWER = 14;                                                       
 
 static SPIClass bus(HSPI);
 static SX1262 radio = new Module(NSS, DIO1, RST, READY, bus);
-static bool running = false, sending = false;
+static bool running = false, sending = false, clockOn = false;
 static uint32_t sentAt = 0;
 
 void loraHold() {
   pinMode(NSS, OUTPUT); digitalWrite(NSS, HIGH);
   pinMode(RST, OUTPUT); digitalWrite(RST, LOW);
 }
+// The clock crystal needs 5 ms to start. For the spectrum it stays on: a step takes 3 ms, not 8.
+static void keepClock(bool on) { if (on != clockOn) { clockOn = on; radio.setStandbyXOSC(on); } }
+
 bool loraStart(const LoraConfig& c) {
+  if (running) keepClock(false);
   bus.begin(CLK, DI, DO, NSS);
   pinMode(DIO1, INPUT);
   radio.tcxoVoltage = RadioLibTCXOVoltage_t::Voltage1V8;
@@ -32,7 +36,7 @@ bool loraStart(const LoraConfig& c) {
   return running;
 }
 void loraStop() {
-  if (running) radio.sleep(false);
+  if (running) { keepClock(false); radio.sleep(false); }
   running = sending = false;
   bus.end();
   loraHold();
@@ -71,10 +75,11 @@ bool loraSending() {
 }
 int loraLevel(uint32_t hz) {
   if (!running) return -127;
+  keepClock(true);
   radio.standby();
   radio.setFrequency(hz);
   radio.startReceive();
-  delayMicroseconds(1200);                               // the receiver needs a moment
+  delayMicroseconds(1000);                               // the receiver needs a moment
   float best = -127;
   for (int i = 0; i < 3; i++) { float v = radio.getRSSI(false); if (v > best && v < 0) best = v; delayMicroseconds(150); }
   return lroundf(best);

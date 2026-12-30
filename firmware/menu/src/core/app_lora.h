@@ -35,7 +35,7 @@ class LoraApp : public App {
         if (!enter) return false;
         if (list.sel < 2) { target = list.sel ? PING : CHAT; page = canSend ? target : ASK; unread = page == CHAT ? 0 : unread; }
         else if (list.sel == 2) { page = SNIFFER; heardList = List(); if (k.button) { hopping = true; nextHop = now + HOP; } tune(b, now); }
-        else if (list.sel == 3) { page = SPECTRUM; levels.clear(); step = 0; if (!b.loraStart(SNIFF[2])) page = BROKEN; }
+        else if (list.sel == 3) { page = SPECTRUM; levels.clear(); step = 0; if (!b.loraStart(SPECTRUM_RADIO)) page = BROKEN; }
         else { page = SETTINGS; settings = List(); }
         return true;
       case ASK:
@@ -53,7 +53,7 @@ class LoraApp : public App {
       case PING:
         if (back) { page = HOME; autoPing = false; }
         else if (enter) wantPing = true;
-        else if (c == 'a' && !k.repeat) { autoPing = !autoPing; nextPing = now; }
+        else if ((c == 'a' || (k.button && k.code == KEY_DOWN)) && !k.repeat) { autoPing = !autoPing; nextPing = now; }
         else if (c == 'c') sent = answers = 0, results.clear();
         return true;
       case SNIFFER:
@@ -110,7 +110,7 @@ class LoraApp : public App {
     }
     for (auto& l : chat) if (l.state == SENT && now - l.at > 6000) l.state = SILENT;
     if (pingAt && now - pingAt > 5000) { pingAt = 0; addResult(print("#%d no answer", pingNumber)); }
-    if (autoPing && (int32_t)(now - nextPing) >= 0) { wantPing = true; nextPing = now + 15000; }
+    if (autoPing && (int32_t)(now - nextPing) >= 0) { wantPing = true; nextPing = now + 10000; }
     transmit(b, now);
   }
 
@@ -156,7 +156,7 @@ class LoraApp : public App {
         s.bar("Range test", autoPing ? "auto" : speedName());
         s.text(1, y, print("Sent %d, answers %d", sent, answers).c_str(), SMALL);
         for (size_t i = 0; i < results.size() && i < (size_t)((s.h() - y) / r - 2); i++) s.text(1, y + (i + 1) * r, results[i].c_str(), SMALL);
-        s.center(s.h() - r, typing ? "Enter=ping A=auto C=clear" : "PRG: 2x=ping hold=back", SMALL);
+        s.center(s.h() - r, typing ? "Enter=ping A=auto C=clear" : "click=auto, 2x=ping", SMALL);
         break;
       case SNIFFER:
         s.bar(tuned.name, hopping ? "auto" : std::to_string(heard.size()));
@@ -177,16 +177,22 @@ class LoraApp : public App {
         break;
       }
       case SPECTRUM: {
-        width = s.w();
-        int foot = s.h() - r, high = foot - y - 1, best = -200, at = 0;
-        for (size_t i = 0; i < levels.size() && (int)i < width; i++) {
-          if (levels[i].peak > best) best = levels[i].peak, at = i;
-          int v = height(levels[i].now, high), p = height(levels[i].peak, high);
-          if (v) s.fill(i, foot - v, 1, v);
-          s.fill(i, foot - 1 - p, 1, 1, ACCENT);
+        int wide = s.w() / STEPS, x0 = (s.w() - wide * STEPS) / 2, foot = s.h() - r, high = foot - y - 1, best = 0;
+        if (levels.empty()) { s.bar("868 MHz", "..."); break; }
+        // The noise is always a little above the bottom, in quiet and in loud places.
+        std::vector<int> sorted;
+        for (auto& l : levels) sorted.push_back(l.now);
+        std::sort(sorted.begin(), sorted.end());
+        int noise = sorted[STEPS / 2];
+        for (int i = 0; i < STEPS; i++) {
+          if (levels[i].peak > levels[best].peak) best = i;
+          int v = height(levels[i].now - noise, high), p = height(levels[i].peak - noise, high);
+          s.fill(x0 + i * wide, foot - v, wide, v);
+          s.fill(x0 + i * wide, foot - 1 - p, wide, 1, ACCENT);
         }
-        s.bar("868 MHz", best > -200 ? print("%.2f %d", hzAt(at) / 1e6, best) : "...");
-        s.text(0, foot, "863", SMALL); s.center(foot, "866.5", SMALL); s.text(s.w() - 3 * s.charW(SMALL), foot, "870", SMALL);
+        bool data = sorted.back() > -126, found = levels[best].peak >= noise + 10;
+        s.bar("868 MHz", !data ? "NO DATA" : found ? print("%.2f %d", hzAt(best) / 1e6, levels[best].peak) : "quiet");
+        s.text(0, foot, "863", SMALL); s.center(foot, print("noise %d", noise).c_str(), SMALL); s.text(s.w() - 3 * s.charW(SMALL), foot, "870", SMALL);
         break;
       }
       case SETTINGS:
@@ -213,6 +219,7 @@ class LoraApp : public App {
 
  private:
   static constexpr uint32_t HOP = 10000;
+  static constexpr int STEPS = 64;                                     // one every 110 kHz, each 125 kHz wide
   struct Level { int now, peak; };
   struct Out { std::string data; char type; uint8_t number; uint32_t since; };
   std::vector<Level> levels;
@@ -220,7 +227,7 @@ class LoraApp : public App {
   std::string reply; uint32_t replyAt = 0;
   List list, settings, heardList;
   Heard chosen;
-  int scroll = 0, older = 0, top = 0, last = 0, step = 0, width = 128, sf = 0, channel = 0, round = 0, pingNumber = 0;
+  int scroll = 0, older = 0, top = 0, last = 0, step = 0, sf = 0, channel = 0, round = 0, pingNumber = 0;
   uint8_t number = 0;
   bool wantPing = false;
   uint32_t pingAt = 0, nextPing = 0, nextHop = 0, tryAt = 0;
@@ -309,15 +316,16 @@ class LoraApp : public App {
     out.erase(out.begin());
   }
 
-  uint32_t hzAt(int i) const { return 863000000 + (uint64_t)7000000 * i / width; }
-  static int height(int dbm, int high) { int v = (dbm + 120) * high / 70; return v < 0 ? 0 : v > high - 1 ? high - 1 : v; }
+  static uint32_t hzAt(int i) { return 863050000 + (uint64_t)6900000 * i / (STEPS - 1); }
+  static int height(int above, int high) { int v = (above + 6) * high / 65; return v < 0 ? 0 : v > high - 1 ? high - 1 : v; }   // 65 dB
   void sweep(Board& b) {
-    if ((int)levels.size() != width) { levels.assign(width, {-200, -200}); step = 0; }
-    for (int i = 0; i < 4; i++, step = (step + 1) % width) {
+    if (levels.empty()) { levels.assign(STEPS, {-127, -127}); step = 0; }
+    for (int i = 0; i < 10; i++) {
       int v = b.loraLevel(hzAt(step));
       Level& l = levels[step];
       l.now = v;
-      l.peak = v > l.peak ? v : l.peak - 1;                             // peaks sink slowly
+      if (v > l.peak) l.peak = v; else if (round % 3 == 0) l.peak--;      // peaks sink slowly, about 1 dB per second
+      if (++step == STEPS) { step = 0; round++; }
     }
   }
 };

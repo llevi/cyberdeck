@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, and updates over Wi-Fi. Keys: see KEYS.m
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.3-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.3.1-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -36,7 +36,8 @@ answer the antenna question; before that it only listens. The board must be the 
   A deck without a keyboard can do this too, see "PRG button" in KEYS.md.
 - **Sniffer**: listens to Meshtastic, MeshCore and LoRaWAN (one channel and SF at a time). It shows only what everybody
   can read: sender, type, counters, public names. It does not decrypt, store or send anything.
-- **Spectrum**: signal strength from 863 to 870 MHz. The number is the strongest frequency (MHz) and its level (dBm).
+- **Spectrum**: signal strength from 863 to 870 MHz, about 3 times per second. The low bars are noise; the dots remember
+  peaks. The title shows the strongest frequency (MHz) and its level (dBm), or `quiet`. Short signals can be missed.
 - **Settings**: your name, and the speed: fast (SF7), normal (SF9), far (SF11). Both decks need the same speed.
 
 Radio rules (EU): the chat uses 869.475 MHz, 125 kHz, 14 dBm (25 mW), and never sends more than 336 seconds in an hour;
