@@ -17,7 +17,7 @@ LoRa NSS 8, RST 12; USB serial (UART0) 43 / 44.
 | `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, Snake, Update | 1.0 yes; 1.1 and updates over Wi-Fi not yet |
 | `firmware/ble-test` | Keyboard and touchpad test 1.0 | yes |
 | `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED | yes, both |
-| `ota` | The newest deck menu, signed, for updates over Wi-Fi | see above |
+| `ota` | The newest deck menu, for updates over Wi-Fi | see above |
 
 ## Flash a board
 The .bin files for USB belong on the **Releases** page of this repo. They are uploaded by hand, so that page can still

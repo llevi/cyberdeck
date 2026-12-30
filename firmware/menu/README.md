@@ -24,7 +24,7 @@ the new version and asks before it installs. Notes, pairing and Wi-Fi stay. Noth
 only during a scan, a check or an install.
 
 - The program comes from the `ota/` folder of this repo over HTTPS. The deck checks the certificate of the server,
-  our signature, the size and the SHA-256 of the file.
+  the size and the SHA-256 of the file. Updates are not signed: who can write to this repo can update the decks.
 - It goes to the second program area. If you stop or lose power, the old version is still there.
 - A new version must run for 15 seconds. If it crashes or is restarted before that, the old version comes back.
 - Only WPA/WPA2/WPA3 and open networks with a visible name. No hotel login pages, no 5 GHz (the chip has 2.4 GHz only).
@@ -47,6 +47,6 @@ For a color display write a new `Screen` class like `src/oled_screen.h`. For a n
 Build: `pio run`, then `./make_bin.sh` (needs esptool). PC test: `test/run.sh`.
 
 New version for all decks: change `src/core/version.h`, build, try it on a board with USB, then `./make_ota.sh ../../ota`
-and push. This needs the private signing key, which is not in the repo. Without the key, use your own: put the public
-half into `src/update_key.h`, and change the address in `src/net.cpp`.
-`test/update_file_test.cpp` checks the files in `ota/` with the code of the board (needs Mbed TLS 2.28).
+and push. For your own repo, change the address in `src/net.cpp`.
+Versions 1.1 and 1.1.1 still want a signature. The `sig` line in the 1.1.2 file is only for them; later files have
+none, so a deck with 1.1 or 1.1.1 must install 1.1.2 first, or use USB.

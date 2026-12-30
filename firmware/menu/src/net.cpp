@@ -7,13 +7,11 @@
 #include <mbedtls/sha256.h>
 #include "core/update.h"
 #include "core/version.h"
-#include "signature.h"
-#include "update_key.h"
 
 // From ESP-IDF; an Arduino library has another file with the name of its header.
 extern "C" esp_err_t esp_crt_bundle_attach(void* conf);
 
-// Two checks: the certificate of the server, and our own signature on the update.
+// The certificate of the server is checked. Who can write to this repo decides what the decks install.
 // "main" must only get tested versions: every deck sees them.
 static const char* BASE = "https://raw.githubusercontent.com/llevi/cyberdeck/main/ota/";
 static const char* BOARD = "heltec-v3";
@@ -109,7 +107,6 @@ static const char* check() {
   if (const char* p = get("version.json", 1000, [&](uint8_t* d, int n) -> const char* { text.append((char*)d, n); return nullptr; })) return p;
   UpdateInfo u;
   if (const char* p = readUpdate(text, BOARD, place->size, u)) return p;
-  if (!signatureOk(updateMessage(u, BOARD), u.sig, UPDATE_KEY, sizeof UPDATE_KEY)) return "wrong signature";
   Lock l;
   found = u;
   info.version = u.version;

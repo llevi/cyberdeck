@@ -5,11 +5,7 @@
 #include <string.h>
 #include <string>
 
-struct UpdateInfo { std::string version, file, sha256, sig; uint32_t size = 0; };
-// The signed text. The fields cannot hold a line break (readUpdate checks them). Same order in make_ota.sh.
-inline std::string updateMessage(const UpdateInfo& u, const char* board) {
-  return "cyberdeck-update-1\n" + std::string(board) + "\n" + u.version + "\n" + u.file + "\n" + std::to_string(u.size) + "\n" + u.sha256 + "\n";
-}
+struct UpdateInfo { std::string version, file, sha256; uint32_t size = 0; };
 
 // Value of "name" in a flat JSON object: text without the quotes, or a number. Empty if missing or strange.
 inline std::string jsonValue(const std::string& t, const char* name) {
@@ -47,7 +43,7 @@ inline bool isNewer(const std::string& a, const std::string& b) {       // a new
 }
 // Fills u and returns nullptr, or says what is wrong.
 inline const char* readUpdate(const std::string& t, const char* board, uint32_t space, UpdateInfo& u) {
-  u.version = jsonValue(t, "version"); u.file = jsonValue(t, "file"); u.sha256 = jsonValue(t, "sha256"); u.sig = jsonValue(t, "sig");
+  u.version = jsonValue(t, "version"); u.file = jsonValue(t, "file"); u.sha256 = jsonValue(t, "sha256");
   std::string size = jsonValue(t, "size");
   int v[3];
   if (!versionNumbers(u.version, v)) return "bad version file";
