@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, and updates over Wi-Fi. Keys: see KEYS.m
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.4-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.5-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -41,6 +41,10 @@ answer the antenna question; before that it only listens. The board must be the 
 - **Sniff from the spectrum**: choose a peak and press S (or double click PRG). The deck tests all likely settings near
   that frequency for LoRa chirps, several per second. When it finds some, it stays there and waits for packets. Many
   devices at 868 MHz do not use LoRa: then it finds nothing.
+- **Auto watch**: open it and leave the deck alone. It watches the spectrum, hunts at every new signal, and in between
+  listens to the usual networks and to the settings that already worked. It lists the last 60 packets and the places
+  with signals, with their age. It is one radio: it listens to one thing at a time and will miss packets. Leaving the
+  page stops the watch. The list stays until the board restarts; nothing is written to the flash.
 - **Settings**: your name, and the speed: fast (SF7), normal (SF9), far (SF11). Both decks need the same speed.
 
 Radio rules (EU): the chat uses 869.475 MHz, 125 kHz, 14 dBm (25 mW), and never sends more than 336 seconds in an hour;

@@ -19,6 +19,9 @@
 | LoRa spectrum | S | sniff at the highest peak, or at the line |
 | LoRa spectrum | Left, Right | choose another place with the line |
 | LoRa spectrum | Enter | clear the peaks and the line |
+| LoRa auto watch | Up, Down, Enter | choose a packet or signal, show details |
+| LoRa auto watch | C | clear the list |
+| LoRa auto watch | any key | wake the screen (it rests after 2 minutes) |
 | Update | Enter | choose; on the "New version" page: install |
 | Update, password | type, Backspace, Enter | write the password and connect |
 | Update, working | Esc | stop |

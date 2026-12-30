@@ -14,7 +14,7 @@ LoRa NSS 8, RST 12; USB serial (UART0) 43 / 44.
 ## What is in this repo
 | Folder | What it is | Tested on the real board |
 |---|---|---|
-| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update | yes; the LoRa range test (between two boards) and the spectrum work; the one-button control (1.3) and "sniff from the spectrum" (1.4) not yet |
+| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update | yes; the LoRa range test (between two boards), the spectrum and "sniff from the spectrum" work; the one-button control (1.3) and "Auto watch" (1.5) not yet |
 | `firmware/ble-test` | Keyboard and touchpad test 1.0 | yes |
 | `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED | yes, both |
 | `ota` | The newest deck menu, for updates over Wi-Fi | see above |
@@ -32,14 +32,14 @@ If Connect fails: hold PRG, press and release RST, release PRG, try again.
 
 | File | Address | Keyboard pairing | Notes |
 |---|---|---|---|
-| `deck-menu-1.4-usb-0x0.bin` | `0x0` | erased | kept |
+| `deck-menu-1.5-usb-0x0.bin` | `0x0` | erased | kept |
 | `deck-test-1.0.bin` | `0x0` | erased | not touched |
 | `esp-sdr-esp32s3-uart-921600.bin` | `0x0` | erased | not touched |
 | `esp-sdr-heltec-v3-oled.bin` | `0x0` | erased | not touched |
 
 Compare the result of `sha256sum` with this list:
 
-    4a80ad996aac4594a5a5b826097dfe6294934592f19637b9464b9ca670b16b1a  deck-menu-1.4-usb-0x0.bin
+    83a9db7215392fb1064cbdd3b045d61ecf415e59e80949c3fa1b7b8a774b9785  deck-menu-1.5-usb-0x0.bin
     368d3030d93d79eae9bd2c77dabb6f42215e6ea0e79dbde7422385c2bb765abd  deck-test-1.0.bin
     b43928f127db851e750e97d2b29596347037ddddcca2e799fec0e538705907a9  esp-sdr-esp32s3-uart-921600.bin
     87632bdb55988d08ab9422d04897899ed072979d65664a98aed686425f9b69eb  esp-sdr-heltec-v3-oled.bin

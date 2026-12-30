@@ -7,10 +7,12 @@
 // It never transmits before the user says that an antenna is connected.
 class LoraApp : public App {
  public:
-  enum Page { HOME, ASK, CHAT, PING, SNIFFER, DETAIL, SPECTRUM, SETTINGS, NAME, BROKEN };
+  enum Page { HOME, ASK, CHAT, PING, SNIFFER, DETAIL, SPECTRUM, WATCH, SETTINGS, NAME, BROKEN };
+  enum Phase { SCAN, HUNT, LISTEN };
   enum State { WAIT, SENT, ARRIVED, SILENT, FAILED, OTHER };
   struct Line { std::string who, text; State state; uint8_t number; uint32_t at; };
   struct Heard { LoraPacket p; std::string title; LoraKind kind; uint32_t at; std::string radio; };
+  struct Spot { uint32_t hz; int count, peak; enum { NOTHING, CHIRPS, PACKETS } state; uint32_t at, rest; };   // a place with signals
   const char* name() const override { return "LoRa"; }
 
   void begin(Board& b, uint32_t now) override {
@@ -20,22 +22,26 @@ class LoraApp : public App {
       speed = b.loadNumber("lora_speed") - 1; if (speed < 0 || speed > 2) speed = 1;
       me = ascii(b.loadText("lora_name").c_str(), MAX_NAME); if (me.empty()) me = print("Deck%04X", id);
     }
-    list = List(); out.clear(); reply.clear(); autoPing = wantPing = false; pingAt = 0;
+    watching = false; list = List(); out.clear(); reply.clear(); autoPing = wantPing = false; pingAt = 0;
     for (auto& l : chat) if (l.state == WAIT || l.state == SENT) l.state = SILENT;
     home(b); (void)now;
   }
   void end(Board& b) override { b.loraStop(); }
 
   bool key(Board& b, const Key& k, uint32_t now) override {
+    bool dark = resting(now);
+    touched = now;
+    if (dark) return true;                                              // the first key only wakes the screen
     bool enter = k.code == KEY_ENTER && !k.repeat, back = (k.code == KEY_ESC || k.code == KEY_BACK) && !k.repeat;
     char c = k.ch | 32;
     switch (page) {
       case HOME:
-        if (list.key(k, 5)) return true;
+        if (list.key(k, 6)) return true;
         if (!enter) return false;
         if (list.sel < 2) { target = list.sel ? PING : CHAT; page = canSend ? target : ASK; unread = page == CHAT ? 0 : unread; }
         else if (list.sel == 2) { page = SNIFFER; hunting = false; heardList = List(); if (k.button) { hopping = true; nextHop = now + HOP; } tune(b, now); }
         else if (list.sel == 3) { levels.clear(); step = 0; marker = -1; spectrum(b); }
+        else if (list.sel == 4) { watching = true; page = WATCH; watchList = List(); lastListen = now; watch(b, SCAN, now); }
         else { page = SETTINGS; settings = List(); }
         return true;
       case ASK:
@@ -72,7 +78,14 @@ class LoraApp : public App {
         return true;
       case DETAIL:
         if (k.code == KEY_UP) { if (top) top--; } else if (k.code == KEY_DOWN) top = k.button && top >= last ? 0 : top + 1;
-        else if (back || enter || k.code == KEY_LEFT) page = SNIFFER;
+        else if (back || enter || k.code == KEY_LEFT) page = watching ? WATCH : SNIFFER;
+        return true;
+      case WATCH:
+        if (watchList.key(k, log.size() + spots.size())) return true;
+        if (back) { watching = hunting = false; home(b); }
+        else if (enter && watchList.sel < (int)log.size()) { chosen = log[watchList.sel]; details(b); page = DETAIL; }
+        else if (enter && watchList.sel < (int)(log.size() + spots.size())) { about(spots[watchList.sel - log.size()]); page = DETAIL; }
+        else if (c == 'c') { log.clear(); spots.clear(); found.clear(); packets = 0; watchList = List(); }
         return true;
       case SPECTRUM:
         if (back) home(b);
@@ -101,6 +114,7 @@ class LoraApp : public App {
   void tick(Board& b, uint32_t now) override {
     if (page == BROKEN) return;
     budget.update(now);
+    if (watching) { watchTick(b, now); return; }
     if (page == SPECTRUM) { sweep(b); return; }
     LoraPacket p;
     bool sniffing = page == SNIFFER || page == DETAIL;
@@ -121,14 +135,20 @@ class LoraApp : public App {
   }
 
   void draw(Board& b, Screen& s, uint32_t now) override {
+    if (resting(now)) {                                                 // protects the OLED: a small text that moves
+      std::string t = print("%d packets", packets);
+      int wx = s.w() - (int)t.size() * s.charW(SMALL), wy = s.h() - s.rowH(SMALL), n = now / 10000;
+      s.text(n * 37 % (wx + 1), n * 23 % (wy + 1), t.c_str(), SMALL);
+      return;
+    }
     bool typing = b.keyboard().link == LINK_READY;
     int y = s.barH() + 1, r = s.rowH(SMALL), c = s.cols(SMALL) - 1;
     bool blink = now / 500 % 2 == 0;
     switch (page) {
       case HOME:
         s.bar("LoRa", canSend ? me : "listening");
-        list.draw(s, 5, NORMAL, [&](int i) {
-          static const char* n[] = {"Chat", "Range test", "Sniffer", "Spectrum", "Settings"};
+        list.draw(s, 6, NORMAL, [&](int i) {
+          static const char* n[] = {"Chat", "Range test", "Sniffer", "Spectrum", "Auto watch", "Settings"};
           return n[i] + (i == 0 && unread ? " (" + std::to_string(unread) + " new)" : std::string());
         });
         break;
@@ -185,8 +205,23 @@ class LoraApp : public App {
         last = most > 0 ? most : 0;
         if (top > most) top = most;
         if (top < 0) top = 0;
-        s.bar("Packet", print("%us ago", (unsigned)((now - chosen.at) / 1000)));
+        s.bar(isSpot ? "Signal" : "Packet", age(now - chosen.at) + " ago");
         for (int i = 0; i < fit && top + i < (int)lines.size(); i++) s.text(1, y + i * r, lines[top + i].substr(0, c).c_str(), SMALL);
+        break;
+      }
+      case WATCH: {
+        s.bar(phase == HUNT ? print("Hunt %.2f", huntHz / 1e6) : phase == SCAN ? "Watching" : std::string(tuned.name), std::to_string(packets));
+        int n = log.size() + spots.size();
+        if (!n) {
+          s.center(y + 1, phase == LISTEN ? radioText().c_str() : "863-870 MHz", SMALL); s.center(y + 13, blink ? "Nothing yet" : "Nothing yet.");
+          s.center(s.h() - 2 * r, "You can leave it alone:", SMALL); s.center(s.h() - r, "it makes a list", SMALL);
+          break;
+        }
+        watchList.draw(s, n, SMALL, [&](int i) {
+          if (i < (int)log.size()) return pad(log[i].title, c - 9) + ending(now - log[i].at, log[i].p.rssi);
+          const Spot& p = spots[i - log.size()];
+          return pad(print("%.2f ", p.hz / 1e6) + (p.state == Spot::PACKETS ? "LoRa" : p.state == Spot::CHIRPS ? "chirps" : "signal"), c - 9) + ending(now - p.at, p.peak);
+        });
         break;
       }
       case SPECTRUM: {
@@ -232,6 +267,12 @@ class LoraApp : public App {
   std::vector<std::string> results, lines;
   AirBudget budget;
   LoraConfig tuned = SNIFF[0];
+  bool watching = false;
+  Phase phase = SCAN;
+  int packets = 0;
+  std::vector<Heard> log;
+  std::vector<Spot> spots;
+  std::vector<LoraConfig> found;                                       // settings that gave packets
 
  private:
   static constexpr uint32_t HOP = 10000;
@@ -240,7 +281,11 @@ class LoraApp : public App {
   struct Try { LoraConfig radio; uint32_t until; bool rest; };
   std::vector<Try> tries;
   static const uint32_t TURN = 20000;
-  size_t at = 0, turn = 0;
+  size_t at = 0, turn = 0, foundNext = 0;
+  bool isSpot = false, gotPacket = false, gotChirps = false;
+  int listens = 0, sweeps = 0;
+  uint32_t touched = 0, phaseAt = 0, phaseEnd = 0, lastListen = 0;
+  List watchList;
   int hits = 0, marker = -1;
   bool probing = false;
   uint32_t huntAt = 0, lockEnd = 0, nextSync = 0;
@@ -278,10 +323,103 @@ class LoraApp : public App {
   // shows chirps twice in a row, stay there and wait for whole packets. Settings with the same chirp slope
   // look the same in this test (SF9 at 125 kHz, SF11 at 250 kHz), so these take turns until a packet comes.
   void hunt(uint32_t hz, uint32_t now) {
-    page = SNIFFER; hunting = true; locked = hopping = probing = false; huntHz = hz; huntAt = now;
-    tries.clear(); at = hits = 0; heardList = List();
+    page = SNIFFER; heardList = List(); heard.clear();
+    aim(hz, now);
+  }
+  void aim(uint32_t hz, uint32_t now) {
+    hunting = true; locked = hopping = probing = false; huntHz = hz; huntAt = now;
+    tries.clear(); at = hits = 0;
     for (auto& c : candidatesNear(hz)) for (int s = c.sfFrom; s <= c.sfTo; s += c.sfStep) { Try t{c.radio, 0, false}; t.radio.sf = s; tries.push_back(t); }
-    heard.clear(); tuned = tries[0].radio;
+    tuned = tries[0].radio;
+  }
+
+  // ---------- auto watch: spectrum -> hunt at new signals -> listen to known networks -> spectrum ...
+  bool resting(uint32_t now) const { return page == WATCH && now - touched > 120000; }
+  static std::string age(uint32_t ms) {
+    unsigned s = ms / 1000;
+    return s < 60 ? print("%us", s) : s < 3600 ? print("%um", s / 60) : s < 172800 ? print("%uh", s / 3600) : print("%ud", s / 86400);
+  }
+  static std::string ending(uint32_t ms, int level) { return print("%4s%5d", age(ms).c_str(), level); }   // " 12m  -97"
+  void watch(Board& b, Phase p, uint32_t now) {
+    phase = p; phaseAt = now; phaseEnd = now + 30000; hunting = false;
+    if (p == SCAN) { levels.clear(); step = sweeps = 0; if (!b.loraStart(SPECTRUM_RADIO)) page = BROKEN; }
+    if (p == LISTEN) {                                                  // in turn: what we found here, and the usual networks
+      lastListen = now;
+      if (listens++ % 2 == 0 && !found.empty()) { tuned = found[foundNext++ % found.size()]; if (!b.loraStart(tuned)) page = BROKEN; return; }
+      int rounds = SNIFF[preset].kind == KIND_LORAWAN ? 6 : SNIFF[preset].kind == KIND_DECK ? 3 : 1;
+      if (++round >= rounds) { round = 0; preset = (preset + 1) % SNIFF_COUNT; }
+      sf = round; channel = round / 2;
+      tune(b, now);
+    }
+  }
+  void watchTick(Board& b, uint32_t now) {
+    if (phase == SCAN) {
+      int first = step;
+      sweep(b);
+      if (step < first) sweeps++;
+      if (sweeps) {
+        std::vector<int> sorted;
+        for (auto& l : levels) sorted.push_back(l.now);
+        std::nth_element(sorted.begin(), sorted.begin() + STEPS / 2, sorted.end());
+        int limit = sorted[STEPS / 2] + 12, best = -1;
+        for (int i = 0; i < 10; i++) { int k = (first + i) % STEPS; if (levels[k].now >= limit && (best < 0 || levels[k].now > levels[best].now)) best = k; }
+        if (best >= 0 && signal(b, best, now)) return;
+      }
+      if ((int32_t)(now - phaseEnd) >= 0) watch(b, LISTEN, now);
+      return;
+    }
+    LoraPacket p;
+    while (b.loraReceive(p)) if (p.good) keep(p, now); else if (phase == HUNT) gotChirps = true;
+    if (phase == LISTEN) { if ((int32_t)(now - phaseEnd) >= 0) watch(b, SCAN, now); return; }
+    search(b, now);
+    if (locked) gotChirps = true;
+    if (page == BROKEN || locked || now - huntAt < 45000) return;
+    for (auto& s : spots) if (s.hz == huntHz) {
+      s.state = gotPacket ? Spot::PACKETS : s.state == Spot::PACKETS ? s.state : gotChirps ? Spot::CHIRPS : s.state;
+      s.rest = now + (gotPacket ? 180000 : 600000);
+    }
+    watch(b, now - lastListen > 120000 ? LISTEN : SCAN, now);           // busy air must not stop the listening
+  }
+  // A signal at this step of the spectrum. Returns true if a hunt starts.
+  bool signal(Board& b, int i, uint32_t now) {
+    int best = i, level = levels[i].now;
+    for (int k = i - 3; k <= i + 3; k++) if (k >= 0 && k < STEPS) { int v = b.loraLevel(hzAt(k)); if (v > level) level = v, best = k; }   // strong signals are wide: find the middle
+    uint32_t hz = hzAt(best);
+    Spot* s = nullptr;
+    for (auto& x : spots) if ((x.hz > hz ? x.hz - hz : hz - x.hz) < 120000) s = &x;
+    if (!s) {
+      if (spots.size() >= 12) spots.erase(std::min_element(spots.begin(), spots.end(), [](const Spot& a, const Spot& b) { return (int32_t)(a.at - b.at) < 0; }));
+      spots.push_back({hz, 0, -127, Spot::NOTHING, now - 60000, now});
+      s = &spots.back();
+    }
+    if (now - s->at >= 2000) s->count++;
+    s->at = now;
+    if (level > s->peak) s->peak = level;
+    if ((int32_t)(now - s->rest) < 0) return false;                     // tried a short time ago
+    phase = HUNT; gotPacket = gotChirps = false;
+    aim(s->hz, now);
+    return true;
+  }
+  static uint32_t sooner(uint32_t a, uint32_t b) { return (int32_t)(a - b) < 0 ? a : b; }
+  void keep(const LoraPacket& p, uint32_t now) {
+    std::vector<std::string> unused;
+    log.insert(log.begin(), Heard{p, explain(p.data, tuned.kind, unused), tuned.kind, now, radioText()});
+    if (watchList.sel) watchList.sel++;                                 // stay on the same packet
+    if (log.size() > 60) log.pop_back();
+    watchList.clamp(log.size() + spots.size());
+    packets++; gotPacket = true;
+    bool known = false;
+    for (auto& f : found) if (f.hz == tuned.hz && f.sf == tuned.sf && f.bandwidth == tuned.bandwidth && f.sync == tuned.sync) known = true;
+    if (!known) { if (found.size() >= 6) found.erase(found.begin()); found.push_back(tuned); }
+    if (phase == HUNT) lockEnd = nextSync = sooner(now + 120000, huntAt + 300000);   // the right settings: stay, but not forever
+    else phaseEnd = sooner(now + 60000, phaseAt + 180000);
+  }
+  void about(const Spot& s) {
+    lines.clear(); top = 0; isSpot = true; chosen.at = s.at;
+    lines = {print("%.2f MHz (+-0.06)", s.hz / 1e6), print("Seen %d times", s.count), print("Strongest %d dBm", s.peak)};
+    if (s.state == Spot::PACKETS) lines.push_back("LoRa: packets caught");
+    else if (s.state == Spot::CHIRPS) { lines.push_back("LoRa chirps, but no"); lines.push_back("whole packet yet"); }
+    else { lines.push_back("No LoRa found so far"); }
   }
   void search(Board& b, uint32_t now) {
     if (locked) {
@@ -330,7 +468,7 @@ class LoraApp : public App {
     heardList.clamp(heard.size());
   }
   void details(Board&) {
-    lines.clear(); top = 0;
+    lines.clear(); top = 0; isSpot = false;
     lines.push_back(print("%d dBm SNR %.0f, %d B", chosen.p.rssi, chosen.p.snr, (int)chosen.p.data.size()));
     lines.push_back(chosen.radio);
     std::vector<std::string> more;
