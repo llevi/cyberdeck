@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, updates over Wi-Fi, a VPN mode (Tailscal
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.9-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.10-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -90,11 +90,11 @@ the SDR over USB, press RST instead.
 - It needs the flash layout of 1.8. A deck with an older menu gets it once by USB, in four parts. This keeps the notes,
   the pairing, Wi-Fi and the logins, because nothing is written at 0x9000 (settings) and 0x670000 (notes):
 
-      esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.9-bootloader.bin 0x8000 deck-1.9-partitions.bin \
-        0xe000 deck-menu-1.9-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
+      esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.10-bootloader.bin 0x8000 deck-1.10-partitions.bin \
+        0xe000 deck-menu-1.10-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
 
 - Without the new layout everything else works; the SDR page then says "No place for the SDR".
-- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.9-usb-0x0.bin` at 0x0;
+- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.10-usb-0x0.bin` at 0x0;
   this deletes pairing, Wi-Fi and logins, but not the notes.
 - "Check for update" on the SDR page gets a newer SDR over Wi-Fi (`ota/sdr.json`).
 
@@ -106,7 +106,7 @@ the SDR over USB, press RST instead.
 | 0x670000 | notes, 1.5 MB |
 
 ## ATtiny85 programmer
-**ATtiny85** in the menu writes a small test program to an ATtiny85 chip and checks every byte. Not tested on hardware yet.
+**ATtiny85** in the menu writes a small test program to an ATtiny85 chip and checks every byte. The blink test works on a real chip (2026-12-31).
 
 | Heltec | ATtiny85 leg |
 |---|---|
@@ -121,9 +121,12 @@ can't take 5 V. A 100 nF capacitor between legs 8 and 4 helps. For the test: leg
 
 - **Write blink test** erases the whole chip first, then writes, reads everything back, and starts the chip: 1 blink per second.
 - **Check chip** changes nothing. It reads the type (1E 93 0B) and the fuses; a new chip says `62 DF FF`.
+- **Measure voltage** erases the chip too, and writes a program that measures the chip's own supply (legs 8 and 4) with its internal
+  1.1 V reference. Not tested on hardware yet. That reference can be 10 % wrong, so the deck says NOT CALIBRATED at first: measure legs 8 and 4
+  with a multimeter, press Enter and set that number. The deck saves it for this chip (it knows the chip by two factory numbers; two chips can have the same).
 - Fuses and lock bits are never written. While the page does not work with the chip, the four pins are inputs.
 - A Digispark board: writing erases its USB bootloader, and if its reset leg is switched off, the deck finds no chip.
-- `src/core/avr_isp.h` can write any program up to 8 KB; `avr/blink.S` is the source of the test program.
+- `src/core/avr_isp.h` can write any program up to 8 KB; `avr/*.S` are the sources of the small programs, `avr/check.sh` compares them with the menu.
 
 ## Good to know
 - Notes are saved 3 seconds after the last key, and when you leave the note. Up to 50 notes, 4000 letters each.
