@@ -14,7 +14,28 @@ std::string serialOut; FakeSerial Serial; FakeFs LittleFS; uint8_t flashStart[81
 static int n = 0;
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); exit(1); } n++; } while (0)
 
+// A pretend ATtiny85: understands the serial programming commands of the datasheet.
+struct FakeTiny : IspWire {
+  uint8_t flash[8192], page[64], sig[3] = {0x1E, 0x93, 0x0B}, in[4] = {0}; bool absent = false, held = false, low = false, sync = false, worn = false, busy = false; int stuckBit = -1, k = 0, erases = 0, writes = 0, fuseWrites = 0, holds = 0, frees = 0, waited = 0, noErase = 0, lazy = 0;
+  FakeTiny() { for (int i = 0; i < 8192; i++) flash[i] = i * 7; memset(page, 0xFF, 64); }
+  void hold(bool on) override { on ? holds++ : frees++; held = on; low = on; sync = false; k = 0; }
+  void reset(bool l) override { low = l; k = 0; if (lazy && l) lazy--; sync = l && !lazy; waited = 0; }
+  void waitMs(int ms) override { waited += ms; busy = false; }
+  uint8_t swap(uint8_t v) override {
+    if (absent || !held || !low || !sync || waited < 20) return 0xFF;
+    uint8_t out = k ? in[k - 1] : 0; in[k] = v; int w = (in[1] & 15) << 8 | in[2];
+    if (k == 3) switch (in[0]) {
+      case 0x30: out = sig[in[2] & 3]; break; case 0x50: out = in[1] ? 0xFF : 0x62; break; case 0x58: out = in[1] ? 0xDF : 0xFF; break;
+      case 0x20: out = flash[w * 2 % 8192]; break; case 0x28: out = flash[(w * 2 + 1) % 8192]; break; case 0xF0: out = busy; break;
+      case 0x40: page[(w & 31) * 2] = v; break; case 0x48: page[(w & 31) * 2 + 1] = v; break;
+      case 0x4C: writes++; for (int i = 0; i < 64; i++) { flash[(w & ~31) * 2 + i] &= page[i]; if (stuckBit == (w & ~31) * 2 + i) flash[stuckBit] ^= 1; } memset(page, 0xFF, 64); busy = true; break;
+      case 0xAC: if (in[1] == 0x80) { erases++; if (!noErase) memset(flash, 0xFF, 8192); busy = true; } else if (in[1] != 0x53) fuseWrites++; break;
+    }
+    k = (k + 1) & 3; return out;
+  }
+};
 struct FakeBoard : Board {
+  FakeTiny tiny; IspWire& isp() override { return tiny; }
   KeyboardInfo kb; bool wifiOn = false, btOn = false, fresh = false, fail = false; int forgot = 0; uint32_t seed = 1;
   std::vector<WifiNet> nets; std::vector<BtDevice> devs;
   KeyboardInfo keyboard() override { return kb; }
@@ -66,7 +87,7 @@ struct BigScreen : Screen {
 };
 
 static u8g2_t g; static uint32_t now = 1000;
-static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn; static SdrApp sdrApp;
+static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn; static SdrApp sdrApp; static AvrApp avrApp;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
 static void shot(const char* name, bool both = true) {
   if (both) { d->draw(big, now); CHECK(big.bad == 0); }
@@ -244,6 +265,44 @@ static void vpnTest() {
   v.online = true; v.state = "online"; v.address = "100.127.255.254"; v.direct = 12; v.relay = 3; v.freeK = 110; v.bigK = 32; v.lowK = 72; pic("98-vpn-online"); v.answer = "200 1234B 250ms"; v.input = "get 100.101.102.103:8000/long/path"; pic("99-vpn-get");
   v.answer = std::string(90, 'x'); v.address = std::string(60, 'y'); v.input = std::string(160, 'z'); pic("99b-vpn-long");
 }
+// Runs the test program for ten seconds: a very small AVR that knows only the instructions in it.
+static int blinks(const uint8_t* f, int& firstMs) {
+  uint8_t r[32] = {0}, io[64] = {0}; int pc = 0, changes = 0; double ms = 0, due = 0; firstMs = -1;
+  for (long n = 0; n < 4000000 && ms < 10000; n++) {
+    unsigned o = f[pc * 2] | f[pc * 2 + 1] << 8; pc++; ms += 0.005; int d5 = o >> 4 & 31, a = (o >> 5 & 0x30) | (o & 15);
+    if (due && ms >= due) { io[0x21] |= 0x80; due = 0; }
+    if (o == 0x94F8 || o == 0x95A8) {}
+    else if ((o & 0xF000) == 0xE000) r[16 + (o >> 4 & 15)] = (o >> 4 & 0xF0) | (o & 15);
+    else if ((o & 0xF800) == 0xB800) { if (a == 0x21) { bool flag = io[a] & 0x80 & ~r[d5]; io[a] = (r[d5] & 0x7F) | flag << 7; if ((r[d5] & 0x4F) == 0x45) due = ms + 500; } else io[a] = r[d5]; }
+    else if ((o & 0xF800) == 0xB000) r[d5] = io[a];
+    else if ((o & 0xFF00) == 0x9A00) { int p = o >> 3 & 31, bit = 1 << (o & 7); if (p == 0x16) { io[0x18] ^= bit; if (bit == 16 && io[0x17] == 16) { if (!changes++) firstMs = ms; } else return -1; } else io[p] |= bit; }
+    else if ((o & 0xFE08) == 0xFE00) { if (r[d5] >> (o & 7) & 1) pc++; }
+    else if ((o & 0xF000) == 0xC000) pc += (int)(o << 20) >> 20;
+    else return -1;
+    if (pc < 0 || pc > 4095) return -1;
+  }
+  return changes;
+}
+static void avrRun() { CHECK(avrApp.page == AvrApp::WORK); for (int i = 0; i < 400 && avrApp.page == AvrApp::WORK; i++) { d->draw(*s, now); now += 20; d->tick(now); } }
+static void avrTest() {
+  FakeTiny& t = b.tiny; CHECK(!t.held && t.fuseWrites == 0); t = FakeTiny(); b.kb.link = LINK_READY; int ms;      // the random keys have used it already
+  menuOpen('0'); CHECK(d->current() == &avrApp); shot("b0-avr"); press(KEY_END); press(KEY_ENTER); shot("b1-avr-wires"); press(KEY_ESC); CHECK(avrApp.page == AvrApp::HOME);
+  press(KEY_UP); press(KEY_ENTER); shot("b2-avr-check"); avrRun(); CHECK(avrApp.isp.state == AvrIsp::OK && t.erases == 0 && !t.held); shot("b3-avr-found"); press(KEY_ENTER);
+  press(KEY_HOME); press(KEY_ENTER); CHECK(avrApp.page == AvrApp::ASK && t.holds == t.frees); shot("b4-avr-ask"); d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(avrApp.page == AvrApp::ASK); press(KEY_ESC); CHECK(avrApp.page == AvrApp::HOME && t.erases == 0);
+  // the whole way with the PRG button only
+  auto btn = [&](Button::Event e) { d->button(e, now); }; btn(Button::DOUBLE); btn(Button::DOUBLE); shot("b5-avr-write"); avrRun(); CHECK(avrApp.isp.state == AvrIsp::OK && t.erases == 1 && t.writes == 1 && !t.held); shot("b6-avr-ok");
+  int c = blinks(t.flash, ms); CHECK(c >= 19 && c <= 20 && ms >= 490 && ms <= 510); for (int i = 30; i < 8192; i++) if (t.flash[i] != 0xFF) { CHECK(false); break; }
+  btn(Button::LONG); CHECK(avrApp.page == AvrApp::HOME); btn(Button::LONG); CHECK(!d->current());
+  // everything that can go wrong
+  auto bad = [&](AvrIsp::State want, const char* pic) { menuOpen('0'); press(KEY_HOME); press(KEY_ENTER); press(KEY_ENTER); avrRun(); CHECK(avrApp.page == AvrApp::RESULT && avrApp.isp.state == want && !t.held); shot(pic); };
+  int e = t.erases; t.absent = true; bad(AvrIsp::NO_CHIP, "b7-avr-no-chip"); t.absent = false; t.sig[1] = 0x92; bad(AvrIsp::WRONG_CHIP, "b8-avr-wrong"); CHECK(t.erases == e); t.sig[1] = 0x93;
+  t.stuckBit = 21; bad(AvrIsp::BAD_VERIFY, "b9-avr-verify"); CHECK(avrApp.isp.badAt == 21); t.stuckBit = -1; t.noErase = 1; bad(AvrIsp::BAD_ERASE, "ba-avr-erase"); t.noErase = 0;
+  t.lazy = 3; bad(AvrIsp::OK, "bb-avr-third-try");                                                                       // the chip answers only after some pulses
+  menuOpen('0'); press(KEY_HOME); press(KEY_ENTER); press(KEY_ENTER); d->draw(*s, now); d->tick(now); CHECK(t.held); d->toMenu(); CHECK(!t.held);      // left in the middle
+  AvrIsp p; static uint8_t full[8192]; for (int i = 0; i < 8192; i++) full[i] = random() >> 3; p.start(t, full, 8192); while (p.state == AvrIsp::BUSY) { int q = p.percent(); p.step(); CHECK(p.percent() >= q && p.percent() <= 100); }
+  CHECK(p.state == AvrIsp::OK && !memcmp(full, t.flash, 8192)); p.start(t, full, 65); while (p.state == AvrIsp::BUSY) p.step(); CHECK(p.state == AvrIsp::OK && t.flash[64] == full[64] && t.flash[65] == 0xFF);
+  p.start(t, full, 8193); CHECK(p.state == AvrIsp::TOO_BIG && !t.held); CHECK(t.fuseWrites == 0 && !t.held);
+}
 static void sdrTest() {
   b.kb.link = LINK_READY; b.ni = NetInfo(); b.sd = SdrInfo(); menuOpen('9'); CHECK(d->current() == &sdrApp); shot("a0-sdr-old-layout"); press(KEY_ENTER); CHECK(sdrApp.page == SdrApp::HOME); press(KEY_ESC); CHECK(!d->current());
   b.sd.place = true; menuOpen('9'); press(KEY_ENTER); shot("a1-sdr-empty"); CHECK(sdrApp.page == SdrApp::HOME && b.sdrStarts == 0);
@@ -292,13 +351,13 @@ int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
   storageTest(); wrapTest(); updateTest(); buttonTest(); loraCoreTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd, (App*)&vpn, (App*)&sdrApp}) d->add(a);
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd, (App*)&vpn, (App*)&sdrApp, (App*)&avrApp}) d->add(a);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
   b.kb.link = LINK_READY; b.kb.name = "Mini Keyboard"; b.kb.battery = 85; d->tick(now); CHECK(!d->current()); shot("03-menu");
   // menu keys
-  press(KEY_UP); CHECK(d->menu.sel == 8); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
+  press(KEY_UP); CHECK(d->menu.sel == 9); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
   d->button(Button::CLICK, now); CHECK(d->menu.sel == 1); d->button(Button::DOUBLE, now); CHECK(d->current() == &wifi && b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && !b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && d->menu.sel == 1);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
@@ -367,7 +426,7 @@ int main() {
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }
   CHECK(big.bad == 0);
-  vpnTest(); chatTest(); sdrTest();
+  vpnTest(); chatTest(); sdrTest(); avrTest();
   Repeater rp; Key k; rp.press(k, 100); CHECK(!rp.due(500) && rp.due(560) && !rp.due(600) && rp.due(640)); rp.check(false); CHECK(!rp.due(9999));
   printf("OK: %d checks, %d snake games, best %d\n", n, games, most);
 }

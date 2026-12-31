@@ -9,6 +9,7 @@
 #include "app_update.h"
 #include "app_vpn.h"
 #include "app_sdr.h"
+#include "app_avr.h"
 
 class KeyboardApp : public App {
  public:
@@ -64,7 +65,7 @@ class Deck {
     if (menu.key(k, apps.size())) return;
     if (k.code == KEY_ENTER && !k.repeat) open(apps[menu.sel], now);
     else if (k.code == KEY_RIGHT && !k.repeat && !k.pad) open(apps[menu.sel], now);
-    else if (k.ch >= '1' && k.ch < '1' + (int)apps.size()) { menu.sel = k.ch - '1'; open(apps[menu.sel], now); }
+    else if (k.ch >= '0' && k.ch <= '9' && (k.ch + 9 - '0') % 10 < (int)apps.size()) { menu.sel = (k.ch + 9 - '0') % 10; open(apps[menu.sel], now); }     // 0 = the tenth
   }
   // Touchpad: movement becomes arrow keys, left button Enter, right button Esc.
   void pointer(int dx, int dy, int wheel, uint32_t buttons, uint32_t now) {

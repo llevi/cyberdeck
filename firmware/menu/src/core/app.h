@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include "screen.h"
 #include "lora.h"
+#include "avr_isp.h"
 
 enum : uint8_t {  // HID usage numbers
   KEY_ENTER = 0x28, KEY_ESC = 0x29, KEY_BACK = 0x2A, KEY_TAB = 0x2B, KEY_SPACE = 0x2C,
@@ -76,6 +77,7 @@ class Board {
   virtual int  loraLevel(uint32_t hz) = 0;                     // dBm
   virtual void loraProbe(const LoraConfig& c) = 0;             // look for chirps with these settings; needs loraStart after it
   virtual int  loraProbed() = 0;                               // -1 still looking, 0 nothing, 1 chirps
+  virtual IspWire& isp() = 0;                                  // the wires to an ATtiny85
   virtual uint32_t random() = 0;
 };
 

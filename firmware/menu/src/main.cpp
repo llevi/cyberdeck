@@ -5,6 +5,7 @@
 #include <esp_log.h>
 #include <esp_wifi.h>
 #include "ble.h"
+#include "isp.h"
 #include "lora.h"
 #include "net.h"
 #include "oled.h"
@@ -62,6 +63,7 @@ class HeltecBoard : public Board {
   void loraProbe(const LoraConfig& c) override { ::loraProbe(c); }
   int loraProbed() override { return ::loraProbed(); }
   int loraLevel(uint32_t hz) override { return ::loraLevel(hz); }
+  IspWire& isp() override { return ispWire(); }
   uint32_t random() override { return esp_random(); }
 
   // Scan again and again while the list is open. Never joins a network.
@@ -105,7 +107,7 @@ class HeltecBoard : public Board {
 static HeltecBoard board;
 static OledScreen screen(&oled);
 static Deck deck(board);
-static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp; static SdrApp sdrApp;
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp; static SdrApp sdrApp; static AvrApp avrApp;
 static Repeater repeater;
 static bool caps = false;
 
@@ -155,6 +157,7 @@ static void readSerial() {      // type "notes" in a serial monitor to get all n
 
 void setup() {
   loraHold();
+  ispRelease();
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   esp_log_level_set("*", ESP_LOG_WARN);                      // the menu itself says what matters
   Serial.begin(115200);
@@ -165,7 +168,7 @@ void setup() {
   storageBegin();
   netBegin();
   bleBegin();
-  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp); deck.add(&vpnApp); deck.add(&sdrApp);
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp); deck.add(&vpnApp); deck.add(&sdrApp); deck.add(&avrApp);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
 }

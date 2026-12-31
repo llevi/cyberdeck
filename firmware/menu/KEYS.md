@@ -2,7 +2,7 @@
 
 | Where | Key | What it does |
 |---|---|---|
-| Menu | Up / Down, Enter, or 1-8 | choose and open |
+| Menu | Up / Down, Enter, or 1-9, 0 = the tenth | choose and open |
 | Everywhere | Esc | go back |
 | Notes list | Enter / N / D / P | open / new / delete / print all notes to USB |
 | Writing a note | type, arrows, Backspace, Delete, Home, End | edit |
@@ -37,6 +37,8 @@
 | VPN mode | `logout`, Enter | delete the Tailscale login from the board |
 | SDR | Enter | start the SDR, or look for a new version |
 | SDR program (only PRG) | click / hold 1 s / hold 3 s | band / bars or waterfall / back to the menu |
+| ATtiny85 | Up / Down, Enter | write the blink test, check the chip, show the wires |
+| ATtiny85, "erased!" page | Enter | yes, erase and write |
 | Keyboard | F, then Enter | forget the keyboard |
 
 Touchpad: move = arrows, left button = Enter, right button = Esc.
