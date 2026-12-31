@@ -8,6 +8,7 @@
 #include "app_snake.h"
 #include "app_update.h"
 #include "app_vpn.h"
+#include "app_sdr.h"
 
 class KeyboardApp : public App {
  public:

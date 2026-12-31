@@ -566,10 +566,10 @@ index 0000000..3546cce
 +void oled_send_page(unsigned page, const uint8_t data[128]);
 diff --git a/main/oled/oled_view.h b/main/oled/oled_view.h
 new file mode 100644
-index 0000000..8a5d28a
+index 0000000..b80a51d
 --- /dev/null
 +++ b/main/oled/oled_view.h
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,201 @@
 +#pragma once
 +/* Standalone spectrum on the Heltec V3 display. Included by the S3 receiver:
 + * it uses that file's receiver state and capture_snapshot().
@@ -584,6 +584,7 @@ index 0000000..8a5d28a
 +#include "band_spectrum.h"
 +#include "driver/gpio.h"
 +#include "esp_private/esp_gpio_reserve.h"
++#include "esp_system.h"
 +#include "oled_ssd1306.h"
 +
 +#define VIEW_BUTTON     0 /* PRG */
@@ -593,6 +594,7 @@ index 0000000..8a5d28a
 +#define VIEW_UPDATE_US  100000
 +#define VIEW_STEP_US    6000
 +#define VIEW_START_GAIN 60
++#define VIEW_LEAVE_US   3000000
 +
 +typedef struct {
 +    band_spectrum_t spectrum;
@@ -615,7 +617,7 @@ index 0000000..8a5d28a
 +};
 +
 +static struct {
-+    bool present, active, waterfall, pressed, long_press, automatic_gain;
++    bool present, active, waterfall, pressed, long_press, leaving, automatic_gain;
 +    uint8_t selected, dirty; /* dirty: one bit per display page */
 +    uint16_t failures;
 +    int64_t press_us, update_us;
@@ -701,8 +703,15 @@ index 0000000..8a5d28a
 +        view.waterfall = !view.waterfall;
 +        band_screen_start(&VIEW_MEMORY->screen, &view_settings[view.selected].view, view.waterfall);
 +        view.dirty = 0xff;
++    } else if (down && !view.leaving && now - view.press_us > VIEW_LEAVE_US) {
++        view.leaving = true;
++        view_message("DECK MENU", "RELEASE");
 +    } else if (!down && view.pressed) {
 +        view.pressed = false;
++        /* cyberdeck: this program never confirms itself after an update, so the
++         * bootloader starts the deck menu again. After the release, because
++         * PRG held down during a start can mean "wait for USB". */
++        if (view.leaving) esp_restart();
 +        if (!view.long_press && now - view.press_us > 30000) {
 +            view.selected = (view.selected + 1) % (sizeof(view_settings) / sizeof(view_settings[0]));
 +            view_select();
@@ -736,6 +745,7 @@ index 0000000..8a5d28a
 +    view_memory_t *m = VIEW_MEMORY;
 +    int64_t now = esp_timer_get_time();
 +    view_button(now);
++    if (view.leaving) return;
 +    const view_setting_t *setting = &view_settings[view.selected];
 +    /* The display bus is quiet during captures: each step does one or the other. */
 +    if (view.dirty) {
@@ -762,7 +772,7 @@ index 0000000..8a5d28a
 +    }
 +}
 diff --git a/main/targets/esp32s3/receiver.c b/main/targets/esp32s3/receiver.c
-index 5f02af6..fd4a7cb 100644
+index 5f02af6..5e58fad 100644
 --- a/main/targets/esp32s3/receiver.c
 +++ b/main/targets/esp32s3/receiver.c
 @@ -171,17 +171,12 @@ static int64_t IRAM_ATTR __attribute__((noinline)) dump_trigger(uint32_t lanes,
@@ -832,7 +842,7 @@ index 5f02af6..fd4a7cb 100644
  #if CONFIG_ESP_SDR_UART_ENABLED
                "DUALSERIAL "
  #endif
-@@ -522,6 +520,14 @@ static void handle_command(char *line) {
+@@ -522,18 +520,31 @@ static void handle_command(char *line) {
          reply("ERR command\n");
  }
  
@@ -846,8 +856,25 @@ index 5f02af6..fd4a7cb 100644
 +
  void app_main(void) {
      esp_log_level_set("*", ESP_LOG_NONE);
++#if !CONFIG_ESP_SDR_HELTEC_OLED /* cyberdeck: the settings there belong to the deck menu, so never open or erase them */
      esp_err_t e = nvs_flash_init();
-@@ -546,7 +552,15 @@ void app_main(void) {
+     if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+         ESP_ERROR_CHECK(nvs_flash_erase());
+         e = nvs_flash_init();
+     }
+     ESP_ERROR_CHECK(e);
++#endif
+     usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 8192, .rx_buffer_size = 8192};
+     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+     ESP_ERROR_CHECK(esp_event_loop_create_default());
+     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
++#if CONFIG_ESP_SDR_HELTEC_OLED
++    cfg.nvs_enable = 0;
++#endif
+     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
+     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_NULL));
+@@ -546,7 +557,15 @@ void app_main(void) {
      /* USB may be unplugged when the host uses the UART bridge. */
      (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
      ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
@@ -874,3 +901,10 @@ index 9d8f7b0..d86e657 100644
 -CONFIG_ESP_SDR_UART_BAUD=2000000
 +CONFIG_ESP_SDR_UART_BAUD=921600
 +CONFIG_ESP_SDR_HELTEC_OLED=y
+diff --git a/version.txt b/version.txt
+new file mode 100644
+index 0000000..d3827e7
+--- /dev/null
++++ b/version.txt
+@@ -0,0 +1 @@
++1.0

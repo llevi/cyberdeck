@@ -35,6 +35,8 @@
 | VPN mode | `get HOST:PORT/PATH`, Enter | one web request to a device in your tailnet, to test the connection |
 | VPN mode | `routes`, `routes 2`, Enter | the networks behind your other devices |
 | VPN mode | `logout`, Enter | delete the Tailscale login from the board |
+| SDR | Enter | start the SDR, or look for a new version |
+| SDR program (only PRG) | click / hold 1 s / hold 3 s | band / bars or waterfall / back to the menu |
 | Keyboard | F, then Enter | forget the keyboard |
 
 Touchpad: move = arrows, left button = Enter, right button = Esc.

@@ -30,6 +30,7 @@ struct FakeBoard : Board {
   void netForget() override { ni.ssid.clear(); }
   void netCheck() override { checks++; ni.state = NET_JOIN; } void netInstall() override { installs++; ni.state = NET_INSTALL; }
   void netStop() override { stops++; ni.state = NET_IDLE; } void restart() override { restarts++; } int vpns = 0; std::string vpnBad; void startVpn() override { vpns++; } std::string vpnProblem() override { return vpnBad; }
+  SdrInfo sd; int sdrChecks = 0, sdrInstalls = 0, sdrStarts = 0; std::string sdrBad; SdrInfo sdr() override { return sd; } void sdrCheck() override { sdrChecks++; ni.state = NET_JOIN; } void sdrInstall() override { sdrInstalls++; ni.state = NET_INSTALL; } std::string startSdr() override { sdrStarts++; return sdrBad; }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
   bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
@@ -65,7 +66,7 @@ struct BigScreen : Screen {
 };
 
 static u8g2_t g; static uint32_t now = 1000;
-static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn;
+static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn; static SdrApp sdrApp;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
 static void shot(const char* name, bool both = true) {
   if (both) { d->draw(big, now); CHECK(big.bad == 0); }
@@ -243,6 +244,15 @@ static void vpnTest() {
   v.online = true; v.state = "online"; v.address = "100.127.255.254"; v.direct = 12; v.relay = 3; v.freeK = 110; v.bigK = 32; v.lowK = 72; pic("98-vpn-online"); v.answer = "200 1234B 250ms"; v.input = "get 100.101.102.103:8000/long/path"; pic("99-vpn-get");
   v.answer = std::string(90, 'x'); v.address = std::string(60, 'y'); v.input = std::string(160, 'z'); pic("99b-vpn-long");
 }
+static void sdrTest() {
+  b.kb.link = LINK_READY; b.ni = NetInfo(); b.sd = SdrInfo(); menuOpen('9'); CHECK(d->current() == &sdrApp); shot("a0-sdr-old-layout"); press(KEY_ENTER); CHECK(sdrApp.page == SdrApp::HOME); press(KEY_ESC); CHECK(!d->current());
+  b.sd.place = true; menuOpen('9'); press(KEY_ENTER); shot("a1-sdr-empty"); CHECK(sdrApp.page == SdrApp::HOME && b.sdrStarts == 0);
+  press(KEY_DOWN); press(KEY_ENTER); CHECK(b.sdrChecks == 0); shot("a2-sdr-no-wifi"); b.ni.ssid = "Otthon-2.4G"; press(KEY_ENTER); CHECK(b.sdrChecks == 1); b.ni.state = NET_FOUND; b.ni.version = "1.0"; shot("a3-sdr-found");
+  int in = b.installs, re = b.restarts; d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(b.sdrInstalls == 0); press(KEY_ENTER); CHECK(b.sdrInstalls == 1 && b.installs == in); b.ni.percent = 40; shot("a4-sdr-install");
+  b.ni.state = NET_DONE; now += 9000; d->tick(now); d->tick(now); CHECK(b.restarts == re); shot("a5-sdr-done"); b.sd.version = "1.0"; press(KEY_ENTER); CHECK(sdrApp.page == SdrApp::HOME); shot("a6-sdr");
+  press(KEY_HOME); press(KEY_ENTER, 0, true); CHECK(sdrApp.page == SdrApp::HOME); press(KEY_ENTER); shot("a7-sdr-start"); CHECK(b.sdrStarts == 0); b.sdrBad = "The SDR is damaged"; now += 1600; d->tick(now); d->tick(now); CHECK(b.sdrStarts == 1 && sdrApp.page == SdrApp::HOME); shot("a8-sdr-damaged");
+  press(KEY_ESC); CHECK(!d->current()); b.ni = NetInfo();
+}
 static void chatTest() {
   // the text format
   CHECK(jsonQuote("a\"b\\c\nd") == "\"a\\\"b\\\\c\\u000ad\""); std::string t;
@@ -282,13 +292,13 @@ int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
   storageTest(); wrapTest(); updateTest(); buttonTest(); loraCoreTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd, (App*)&vpn}) d->add(a);
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd, (App*)&vpn, (App*)&sdrApp}) d->add(a);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
   b.kb.link = LINK_READY; b.kb.name = "Mini Keyboard"; b.kb.battery = 85; d->tick(now); CHECK(!d->current()); shot("03-menu");
   // menu keys
-  press(KEY_UP); CHECK(d->menu.sel == 7); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
+  press(KEY_UP); CHECK(d->menu.sel == 8); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
   d->button(Button::CLICK, now); CHECK(d->menu.sel == 1); d->button(Button::DOUBLE, now); CHECK(d->current() == &wifi && b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && !b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && d->menu.sel == 1);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
@@ -357,7 +367,7 @@ int main() {
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }
   CHECK(big.bad == 0);
-  vpnTest(); chatTest();
+  vpnTest(); chatTest(); sdrTest();
   Repeater rp; Key k; rp.press(k, 100); CHECK(!rp.due(500) && rp.due(560) && !rp.due(600) && rp.due(640)); rp.check(false); CHECK(!rp.due(9999));
   printf("OK: %d checks, %d snake games, best %d\n", n, games, most);
 }

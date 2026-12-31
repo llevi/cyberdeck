@@ -11,6 +11,7 @@ mkdir -p work; cd work
 export IDF_TOOLS_PATH="$PWD/tools"
 if [ ! -d idf ]; then
   git init -q idf
+  git -C idf remote add origin https://github.com/espressif/esp-idf   # the submodules have relative addresses
   git -C idf fetch --depth 1 https://github.com/espressif/esp-idf "$IDF"
   git -C idf checkout -q FETCH_HEAD
   git -C idf submodule update --init --recursive --depth 1

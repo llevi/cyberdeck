@@ -3,6 +3,27 @@
 #include "app.h"
 #include "version.h"
 
+// The picture of a running job: join Wi-Fi, look for an update, install it. stay: no restart at the end.
+inline void drawNetJob(Screen& s, const NetInfo& n, const char* title, const std::string& version, bool stay, uint32_t now) {
+  int y = s.barH() + 2, r = s.rowH(NORMAL), c = s.cols(NORMAL);
+  std::string dots(1 + now / 400 % 3, '.');
+  s.bar(title, version);
+  const char *a = "", *d = "Esc = stop";
+  std::string m;
+  switch (n.state) {
+    case NET_IDLE: case NET_JOIN: a = "Connecting"; m = dots; break;
+    case NET_CHECK: a = "Looking for update"; m = dots; break;
+    case NET_SAME: a = "No new version"; m = "You have the newest"; d = "Enter = back"; break;
+    case NET_FOUND: a = "New version:"; m = n.version; d = "Enter = install  Esc = no"; break;
+    case NET_INSTALL: a = "Installing"; m = std::to_string(n.percent) + "%"; d = "Keep the power on"; break;
+    case NET_DONE: a = "Installed!"; m = stay ? "Esc = back" : "Restarting" + dots; d = ""; break;
+    case NET_ERROR: a = "Did not work:"; m = n.problem; d = "Enter = back"; break;
+  }
+  s.center(y + 3, a); s.center(y + 3 + r + 2, ascii(m.c_str(), c).c_str());
+  if (n.state == NET_INSTALL) { int w = s.w() - 8; s.frame(4, y + 3 * r, w, 7); s.fill(4, y + 3 * r, w * n.percent / 100, 7, ACCENT); }
+  s.center(y + 4 * r + 1, d, SMALL);
+}
+
 // Chooses the Wi-Fi network and gets new firmware. It leaves the network when the job is done.
 class UpdateApp : public App {
  public:
@@ -107,22 +128,7 @@ class UpdateApp : public App {
         break;
       }
       case WORK: {
-        std::string dots(1 + now / 400 % 3, '.');
-        s.bar("Update", "v" DECK_VERSION);
-        const char *a = "", *d = "Esc = stop";
-        std::string m;
-        switch (n.state) {
-          case NET_IDLE: case NET_JOIN: a = "Connecting"; m = dots; break;
-          case NET_CHECK: a = "Looking for update"; m = dots; break;
-          case NET_SAME: a = "No new version"; m = "You have the newest"; d = "Enter = back"; break;
-          case NET_FOUND: a = "New version:"; m = n.version; d = "Enter = install  Esc = no"; break;
-          case NET_INSTALL: a = "Installing"; m = std::to_string(n.percent) + "%"; d = "Keep the power on"; break;
-          case NET_DONE: a = "Installed!"; m = "Restarting" + dots; d = ""; break;
-          case NET_ERROR: a = "Did not work:"; m = n.problem; d = "Enter = back"; break;
-        }
-        s.center(y + 3, a); s.center(y + 3 + r + 2, ascii(m.c_str(), c).c_str());
-        if (n.state == NET_INSTALL) { int w = s.w() - 8; s.frame(4, y + 3 * r, w, 7); s.fill(4, y + 3 * r, w * n.percent / 100, 7, ACCENT); }
-        s.center(y + 4 * r + 1, d, SMALL);
+        drawNetJob(s, n, "Update", "v" DECK_VERSION, false, now);
       }
     }
   }

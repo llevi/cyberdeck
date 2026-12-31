@@ -8,3 +8,4 @@ grep -aq "=== Deck $V ===" $O/deck_menu.bin || { echo "The build is not version 
 A="0xe000 $O/ota_data_initial.bin 0x10000 $O/deck_menu.bin"; K="--flash-mode keep --flash-freq keep --flash-size keep"
 $T --chip esp32s3 merge-bin -o release/deck-menu-$V-usb-0x0.bin $K 0x0 $O/bootloader/bootloader.bin 0x8000 $O/partition_table/partition-table.bin $A
 $T --chip esp32s3 merge-bin --target-offset 0xe000 -o release/deck-menu-$V-usb-0xe000.bin $K $A
+cp $O/bootloader/bootloader.bin release/deck-$V-bootloader.bin; cp $O/partition_table/partition-table.bin release/deck-$V-partitions.bin   # for the step to the layout of 1.8

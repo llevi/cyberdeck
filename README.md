@@ -14,10 +14,10 @@ LoRa NSS 8, RST 12; USB serial (UART0) 43 / 44.
 ## What is in this repo
 | Folder | What it is | Tested on the real board |
 |---|---|---|
-| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update, VPN (Tailscale), AI chat | yes: 1.7 starts, VPN, subnet routes and AI chat work; the LoRa range test, the spectrum and "sniff from the spectrum" worked before 1.6; the one-button control (1.3) and "Auto watch" (1.5) not yet |
+| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update, VPN (Tailscale), AI chat, SDR | yes: 1.8 starts, the SDR and the way back, notes, keyboard pairing and AI chat work; VPN and subnet routes work; the LoRa range test, the spectrum and "sniff from the spectrum" worked before 1.6; the one-button control (1.3) and "Auto watch" (1.5) not yet |
 | `firmware/ble-test` | Keyboard and touchpad test 1.0 | yes |
-| `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED | yes, both |
-| `ota` | The newest deck menu, for updates over Wi-Fi | see above |
+| `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED. The menu starts it as a second program | yes |
+| `ota` | The newest deck menu and SDR, for updates over Wi-Fi | downloading the SDR over Wi-Fi: not yet |
 
 ## Flash a board
 The .bin files for USB belong on the **Releases** page of this repo. They are uploaded by hand, so that page can still
@@ -32,16 +32,23 @@ If Connect fails: hold PRG, press and release RST, release PRG, try again.
 
 | File | Address | Keyboard pairing | Notes |
 |---|---|---|---|
-| `deck-menu-1.7-usb-0x0.bin` (new board) | `0x0` | erased | kept |
-| `deck-menu-1.7-usb-0xe000.bin` (a board with the deck menu) | `0xe000` | kept | kept |
+| `deck-menu-1.8-usb-0x0.bin` (new board) | `0x0` | erased | kept |
+| `deck-menu-1.8-usb-0xe000.bin` (a board with the deck menu) | `0xe000` | kept | kept |
+| `esp-sdr-1.0-deck-0x510000.bin` (the SDR, only with the flash layout of 1.8) | `0x510000` | kept | kept |
 | `deck-test-1.0.bin` | `0x0` | erased | not touched |
 | `esp-sdr-esp32s3-uart-921600.bin` | `0x0` | erased | not touched |
 | `esp-sdr-heltec-v3-oled.bin` | `0x0` | erased | not touched |
 
+A board with menu 1.7 or older needs the new flash layout once, before the SDR fits: see "SDR" in
+[firmware/menu/README.md](firmware/menu/README.md). The update over Wi-Fi does not change the layout.
+
 Compare the result of `sha256sum` with this list:
 
-    9db7d2eae6a6d976a99841485586782b79eac34c68f31d3756bd6a757cfb4d8e  deck-menu-1.7-usb-0x0.bin
-    f0070e67217f100c9f765a0fdc32b7706c5c2f11f7c3c0e37d8f7361cefbdf5f  deck-menu-1.7-usb-0xe000.bin
+    21e150e8a326bf7282e9e426828dd36031790def568ea7d895eda14569b65286  deck-menu-1.8-usb-0x0.bin
+    5cb22ecc23e6266b7f8d4519d74961b4e512bf710ad62c1a7dd2bd1d5c8328d5  deck-menu-1.8-usb-0xe000.bin
+    08fbc838f805f2c12906929c17171e6ed2ff8ed2d565d8d946c3615fad871d84  deck-1.8-bootloader.bin
+    6dbbac32fb608e6966d90cc813a1319ea9e9a419987e4214e1da4e3b61b57b1c  deck-1.8-partitions.bin
+    cb9d6424c93b4d3a23c07bb9875ea28de8e639c268cdcaad56cbdc4782b5894e  esp-sdr-1.0-deck-0x510000.bin
     368d3030d93d79eae9bd2c77dabb6f42215e6ea0e79dbde7422385c2bb765abd  deck-test-1.0.bin
     b43928f127db851e750e97d2b29596347037ddddcca2e799fec0e538705907a9  esp-sdr-esp32s3-uart-921600.bin
     87632bdb55988d08ab9422d04897899ed072979d65664a98aed686425f9b69eb  esp-sdr-heltec-v3-oled.bin
@@ -64,5 +71,5 @@ PRG button: click = next, double click = open, long press = back.
   decrypt anything. The settings follow the EU rules for 869.4-869.65 MHz.
 
 ## Licenses
-`firmware/esp-sdr` is GPL-3.0-or-later (from ESP-SDR by ESPARGOS). The other folders have no license yet.
+`firmware/esp-sdr` and `ota/esp-sdr-*.bin` are GPL-3.0-or-later (from ESP-SDR by ESPARGOS). The other folders have no license yet.
 The deck menu uses open-source libraries: see `firmware/menu/THIRD-PARTY-NOTICES.md`.

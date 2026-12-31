@@ -23,7 +23,17 @@ struct Lock { Lock() { xSemaphoreTake(mutex, portMAX_DELAY); } ~Lock() { xSemaph
 static NetInfo info;                       // these four: only with Lock
 static std::string password, newSsid, newPassword;
 static UpdateInfo found;
-static volatile bool stop = false, wanted = false, install = false, busy = false;
+static volatile bool stop = false, wanted = false, install = false, forSdr = false, busy = false;
+
+// Three programs fit in the flash: menu A, menu B and the SDR (only in the layout since 1.8). The menu must never update itself into the SDR place.
+static const esp_partition_t* app(esp_partition_subtype_t t) { return esp_partition_find_first(ESP_PARTITION_TYPE_APP, t, nullptr); }
+static const esp_partition_t* sdrPlace() { return app(ESP_PARTITION_SUBTYPE_APP_OTA_2); }
+static const esp_partition_t* menuPlace() { return app(esp_ota_get_running_partition()->subtype == ESP_PARTITION_SUBTYPE_APP_OTA_0 ? ESP_PARTITION_SUBTYPE_APP_OTA_1 : ESP_PARTITION_SUBTYPE_APP_OTA_0); }
+SdrInfo sdrInfo() {
+  SdrInfo i; esp_app_desc_t d; const esp_partition_t* p = sdrPlace(); i.place = p;
+  if (p && esp_ota_get_partition_description(p, &d) == ESP_OK) { d.version[sizeof d.version - 1] = 0; i.version = d.version; if (i.version.empty()) i.version = "?"; }
+  return i;
+}
 
 // Do not let Arduino accept a new version before we know that it works (see netConfirm).
 extern "C" bool verifyRollbackLater() { return true; }
@@ -33,6 +43,14 @@ void netConfirm() {
     esp_ota_mark_app_valid_cancel_rollback();
     Serial.println("New version works: keeping it.");
   }
+}
+
+// The SDR never confirms itself, so the bootloader takes it for a bad update: the next restart, for any reason, is the menu again.
+std::string sdrStart() {
+  const esp_partition_t* p = sdrPlace(); if (!p) return "No place for it";
+  netConfirm();
+  if (esp_ota_set_boot_partition(p) != ESP_OK) return "The SDR is damaged";      // checks the whole program first
+  Serial.println("Starting the SDR."); Serial.flush(); esp_restart();
 }
 
 // Memory is tight with Bluetooth, Wi-Fi and TLS together: show it on the serial port.
@@ -101,27 +119,30 @@ template <class Take> static const char* get(const std::string& file, int64_t li
   return problem;
 }
 
-static const char* check() {
-  const esp_partition_t* place = esp_ota_get_next_update_partition(nullptr);
+static std::string installed(bool sdr) { return sdr ? sdrInfo().version : DECK_VERSION; }
+static bool better(const std::string& v, bool sdr) { int n[3]; std::string old = installed(sdr); return isNewer(v, sdr && !versionNumbers(old, n) ? "0" : old); }
+
+static const char* check(bool sdr) {
+  const esp_partition_t* place = sdr ? sdrPlace() : menuPlace();
   if (!place) return "no space";
   setState(NET_CHECK);
   std::string text;
-  if (const char* p = get("version.json", 1000, [&](uint8_t* d, int n) -> const char* { text.append((char*)d, n); return nullptr; })) return p;
+  if (const char* p = get(sdr ? "sdr.json" : "version.json", 1000, [&](uint8_t* d, int n) -> const char* { text.append((char*)d, n); return nullptr; })) return p;
   UpdateInfo u;
   if (const char* p = readUpdate(text, BOARD, place->size, u)) return p;
   Lock l;
   found = u;
   info.version = u.version;
-  info.state = isNewer(u.version, DECK_VERSION) ? NET_FOUND : NET_SAME;
+  info.state = better(u.version, sdr) ? NET_FOUND : NET_SAME;
   return nullptr;
 }
 
-// Writes to the second program area. The running program is not touched, so stopping is always safe.
-static const char* installNow() {
+// Writes to the other menu area, or to the SDR area. The running program is not touched, so stopping is always safe.
+static const char* installNow(bool sdr) {
   UpdateInfo u;
   { Lock l; u = found; info.percent = 0; info.state = NET_INSTALL; }
-  if (!isNewer(u.version, DECK_VERSION)) return "nothing to install";
-  const esp_partition_t* place = esp_ota_get_next_update_partition(nullptr);
+  if (!better(u.version, sdr) || u.file.rfind(sdr ? "esp-sdr-" : "deck-menu-", 0) != 0) return "nothing to install";
+  const esp_partition_t* place = sdr ? sdrPlace() : menuPlace();
   esp_ota_handle_t ota = 0;
   if (!place || esp_ota_begin(place, OTA_WITH_SEQUENTIAL_WRITES, &ota) != ESP_OK) return "can't write";
   mbedtls_sha256_context sha;
@@ -144,7 +165,7 @@ static const char* installNow() {
   if (!problem && stop) problem = "stopped";
   if (problem) { esp_ota_abort(ota); return problem; }
   if (esp_ota_end(ota) != ESP_OK) return "file is damaged";              // also checks the image itself
-  if (esp_ota_set_boot_partition(place) != ESP_OK) return "can't switch";
+  if (!sdr && esp_ota_set_boot_partition(place) != ESP_OK) return "can't switch";
   setState(NET_DONE);
   return nullptr;
 }
@@ -152,11 +173,11 @@ static const char* installNow() {
 static void netTask(void*) {
   for (;;) {
     xSemaphoreTake(wake, portMAX_DELAY);
-    bool inst;
-    { Lock l; if (!wanted) { busy = false; info.state = NET_IDLE; continue; } wanted = false; stop = false; inst = install; busy = true; info.problem.clear(); info.state = NET_JOIN; }
+    bool inst, sdr;
+    { Lock l; if (!wanted) { busy = false; info.state = NET_IDLE; continue; } wanted = false; stop = false; inst = install; sdr = forSdr; busy = true; info.problem.clear(); info.state = NET_JOIN; }
     const char* problem = join();
     memory(problem ? "no Wi-Fi" : "Wi-Fi connected");
-    if (!problem) problem = inst ? installNow() : check();
+    if (!problem) problem = inst ? installNow(sdr) : check(sdr);
     if (problem) Serial.printf("[update] problem: %s\n", problem);
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
@@ -183,6 +204,6 @@ void netForget() {
   Lock l;
   password.clear(); info.ssid.clear();
 }
-void netStart(bool i) { { Lock l; install = i; busy = true; wanted = true; info.state = NET_JOIN; } xSemaphoreGive(wake); }
+void netStart(bool i, bool sdr) { { Lock l; install = i; forSdr = sdr; busy = true; wanted = true; info.state = NET_JOIN; } xSemaphoreGive(wake); }
 void netStop() { Lock l; wanted = false; stop = true; if (!busy) info.state = NET_IDLE; }
 bool netBusy() { return busy; }

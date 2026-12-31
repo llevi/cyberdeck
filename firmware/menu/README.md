@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, updates over Wi-Fi, and a VPN mode (Tail
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.7-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.8-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -79,6 +79,31 @@ Runs inside the VPN mode and opens when the deck is online. It needs a small rel
 - Plain HTTP: Tailscale encrypts it up to your device or subnet router, not behind it.
 - The token is saved **without encryption**: a person with the board can read it. It and the chat never go to the serial port.
 - The chat is not saved: it is gone when you go back to the menu.
+
+## SDR
+**SDR** in the menu starts a second program: ESP-SDR (`firmware/esp-sdr`), a live 2.4 GHz spectrum. It is a separate
+program under the GPL-3.0 in its own place in the flash. There is no Bluetooth keyboard in it, only the PRG button:
+click = band, hold 1 second = bars or waterfall, **hold 3 seconds and release = back to the menu**. If a computer uses
+the SDR over USB, press RST instead.
+
+- The SDR never confirms itself, so the bootloader starts the menu again after every restart, crash or power loss.
+- It needs the flash layout of 1.8. A deck with an older menu gets it once by USB, in four parts. This keeps the notes,
+  the pairing, Wi-Fi and the logins, because nothing is written at 0x9000 (settings) and 0x670000 (notes):
+
+      esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.8-bootloader.bin 0x8000 deck-1.8-partitions.bin \
+        0xe000 deck-menu-1.8-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
+
+- Without the new layout everything else works; the SDR page then says "No place for the SDR".
+- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.8-usb-0x0.bin` at 0x0;
+  this deletes pairing, Wi-Fi and logins, but not the notes.
+- "Check for update" on the SDR page gets a newer SDR over Wi-Fi (`ota/sdr.json`).
+
+| Flash | What |
+|---|---|
+| 0x9000 / 0xe000 | settings / which program starts |
+| 0x10000 / 0x290000 | menu A / menu B, 2.5 MB each |
+| 0x510000 | SDR, 1.375 MB |
+| 0x670000 | notes, 1.5 MB |
 
 ## Good to know
 - Notes are saved 3 seconds after the last key, and when you leave the note. Up to 50 notes, 4000 letters each.

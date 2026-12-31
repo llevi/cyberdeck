@@ -32,6 +32,8 @@ struct KeyboardInfo { Link link = LINK_SEARCH; std::string name, problem; uint32
 enum NetState { NET_IDLE, NET_JOIN, NET_CHECK, NET_SAME, NET_FOUND, NET_INSTALL, NET_DONE, NET_ERROR };
 struct NetInfo { NetState state = NET_IDLE; std::string ssid, version, problem; int percent = 0; };  // ssid: the saved network
 
+struct SdrInfo { bool place = false; std::string version; };   // place: this flash layout has room for it; version empty = not installed
+
 // Everything an app wants from the board. The PC test has its own version.
 class Board {
  public:
@@ -51,6 +53,10 @@ class Board {
   virtual void netStop() = 0;
   virtual void restart() = 0;
   virtual void startVpn() = 0;                                 // restarts into the VPN mode (vpn.cpp)
+  virtual SdrInfo sdr() = 0;
+  virtual void sdrCheck() = 0;                                 // like netCheck and netInstall, but for the SDR program
+  virtual void sdrInstall() = 0;
+  virtual std::string startSdr() = 0;                          // restarts into the SDR, or says why not
   virtual std::string vpnProblem() = 0;                        // why the last VPN run ended by itself, or empty
   virtual bool storageOk() = 0;
   virtual std::vector<NoteInfo> notes() = 0;

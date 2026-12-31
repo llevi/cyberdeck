@@ -39,6 +39,10 @@ class HeltecBoard : public Board {
   void netStop() override { ::netStop(); }
   void restart() override { ESP.restart(); }
   void startVpn() override { netConfirm(); vpnStart(); }      // the menu works, so a fresh update may stay
+  SdrInfo sdr() override { static SdrInfo i; static uint32_t t = 0; if (!t || millis() - t > 1000) { t = millis() | 1; i = sdrInfo(); } return i; }     // reads the flash
+  void sdrCheck() override { netStart(false, true); }
+  void sdrInstall() override { netStart(true, true); }
+  std::string startSdr() override { return sdrStart(); }
   std::string vpnProblem() override { return ::vpnProblem(); }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
@@ -101,7 +105,7 @@ class HeltecBoard : public Board {
 static HeltecBoard board;
 static OledScreen screen(&oled);
 static Deck deck(board);
-static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp;
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp; static SdrApp sdrApp;
 static Repeater repeater;
 static bool caps = false;
 
@@ -161,7 +165,7 @@ void setup() {
   storageBegin();
   netBegin();
   bleBegin();
-  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp); deck.add(&vpnApp);
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp); deck.add(&vpnApp); deck.add(&sdrApp);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
 }

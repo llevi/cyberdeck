@@ -1,7 +1,7 @@
 {
   "board": "heltec-v3",
-  "version": "1.7",
-  "file": "deck-menu-1.7.bin",
-  "size": 1538640,
-  "sha256": "586de9e60d88fd60d8b32ee1ef7952d1bf8bf91dcc2bd27790dd84cc0f89151d"
+  "version": "1.8",
+  "file": "deck-menu-1.8.bin",
+  "size": 1541920,
+  "sha256": "c2c3dae7203e0add375900b36f7b8247f023c6bdc6c7d98efa3849bc1f4e292c"
 }

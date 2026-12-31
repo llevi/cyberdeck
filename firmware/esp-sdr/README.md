@@ -11,7 +11,10 @@ This folder has only our changes, not the whole program.
 | Patch (use one, on the clean upstream commit) | Changes, made 2026-12-29 | Built file |
 |---|---|---|
 | `patches/uart-921600.patch` | serial speed 2000000 -> 921600; `UARTBAUD` removed from the `CAPS` reply | `esp-sdr-esp32s3-uart-921600.bin` |
-| `patches/heltec-oled.patch` | the same, plus a live spectrum on the Heltec V3 OLED (`main/oled`) | `esp-sdr-heltec-v3-oled.bin` |
+| `patches/heltec-oled.patch` | the same, plus a live spectrum on the Heltec V3 OLED (`main/oled`), and since 2026-12-30: hold PRG 3 seconds = restart, settings (NVS) are never opened or erased | `ota/esp-sdr-1.0.bin` = `esp-sdr-1.0-deck-0x510000.bin` |
+
+The full source of SDR 1.0 is `source/esp-sdr-1.0-deck-source.tar.gz`. The older `esp-sdr-heltec-v3-oled.bin` (a board with
+only the SDR) was built from an earlier version of this patch; its source archive belongs to the same release as that file.
 
 Why 921600: the CP2102 USB chip on the board really runs at 921600, even if the computer asks for 1000000.
 Why no `UARTBAUD`: with it, the web viewer refuses to connect.
@@ -29,6 +32,7 @@ PC tests of the OLED code: `pc-tests/run.sh work/sdr-heltec-oled`.
 ## Use the OLED build
 - PRG, short press: ALL (2402-2482 MHz) -> CH1 -> CH6 -> CH11
 - PRG, hold 1 second: bars <-> waterfall
+- PRG, hold 3 seconds and release, or press RST: back to the deck menu
 - `PKxxxx` is the frequency of the strongest signal in MHz. Bar height is relative, not calibrated.
 - The web viewer still works; the screen then shows USED BY COMPUTER.
 
