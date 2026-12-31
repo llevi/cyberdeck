@@ -32,5 +32,12 @@ class Wires : public IspWire {
     return in;
   }
   void waitMs(int ms) override { vTaskDelay(pdMS_TO_TICKS(ms) + 1); }
+  void link(bool on) override {
+    if (!on) { ispRelease(); return; }
+    gpio_set_level(SCK, 1); mode(SCK, GPIO_MODE_OUTPUT_OD, true); mode(MISO, GPIO_MODE_INPUT, true);
+  }
+  void sckLow(bool low) override { gpio_set_level(SCK, !low); }
+  bool miso() override { return gpio_get_level(MISO); }
+  void waitUs(int us) override { esp_rom_delay_us(us); }
 };
 IspWire& ispWire() { static Wires w; return w; }

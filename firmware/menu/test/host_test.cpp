@@ -14,42 +14,62 @@ std::string serialOut; FakeSerial Serial; FakeFs LittleFS; uint8_t flashStart[81
 static int n = 0;
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); exit(1); } n++; } while (0)
 
-// A very small AVR: it knows only the instructions, the ADC, the EEPROM and the watchdog clock that our two programs use.
+// A small AVR: the instructions, ADC, EEPROM, watchdog clock, sleep and pin change interrupt that our programs use. run() goes on where it stopped.
 struct MiniAvr {
-  double mhz = 1, vcc = 3.3, ref = 1.1; uint8_t* ee = nullptr; int changes = 0, firstMs = -1, slept = -1, writes = 0; double adcKhz = 0; bool bad = false;
+  double mhz = 1, vcc = 3.3, ref = 1.1; uint8_t* ee = nullptr; int changes = 0, firstMs = -1, slept = -1, writes = 0, wakes = 0; double adcKhz = 0, awake = 0; bool bad = false;
+  uint8_t r[32] = {0}, io[64] = {0}, ram[0x260] = {0}, ext = 0xFF; int pc = 0, conv = 0, low = 0x25F; double ms = 0, due = 0, adc = 0, eeDone = 0, armed = -1; bool C = false, Z = false, T = false, I = false, asleep = false, just = false;
+  uint8_t pins() const { return (io[0x17] & io[0x18]) | (~io[0x17] & ext); }          // outputs, or what is outside
+  bool out(int leg) const { return !(io[0x17] >> leg & 1) || (io[0x18] >> leg & 1); }  // a leg that is let go is pulled up by the other side
+  void outside(int leg, bool level) { uint8_t was = pins(); ext = level ? ext | 1 << leg : ext & ~(1 << leg); if ((was ^ pins()) & io[0x15]) io[0x3A] |= 0x20; }
+  int sp() const { return io[0x3D] | io[0x3E] << 8; } void sp(int v) { io[0x3D] = v; io[0x3E] = v >> 8; if (v < low) low = v; if (v > 0x25F || v < 0x60) bad = true; }
+  void push(int v) { if (sp() < 0x62) { bad = true; return; } ram[sp()] = v; ram[sp() - 1] = v >> 8; sp(sp() - 2); } int pop() { int s = sp() + 2; if (s > 0x25F) { bad = true; return 0; } sp(s); return ram[s] | ram[s - 1] << 8; }
   void run(const uint8_t* f, double limit) {
-    uint8_t r[32] = {0}, io[64] = {0}; int pc = 0, conv = 0; double ms = 0, due = 0, adc = 0, eeDone = 0, armed = -1; bool C = false, Z = false;
     while (ms < limit && !bad) {
-      unsigned o = f[pc * 2] | f[pc * 2 + 1] << 8; pc++; ms += 0.0015 / mhz; int d = o >> 4 & 31, s = (o >> 5 & 16) | (o & 15), a = (o >> 5 & 0x30) | (o & 15), h = 16 + (o >> 4 & 15), K = (o >> 4 & 0xF0) | (o & 15), p = o >> 3 & 31, bit = 1 << (o & 7);
-      if (due && ms >= due) { io[0x21] |= 0x80; due = 0; }
+      bool irq = (io[0x3A] & 0x20) && (io[0x3B] & 0x20);
+      if (asleep) { if (!I || !irq) { ms = limit; return; } asleep = false; wakes++; ms += 0.006 / mhz; }
+      if (I && irq && !just) { io[0x3A] &= ~0x20; I = false; push(pc); pc = 2; }
+      just = false;
+      unsigned o = f[pc * 2] | f[pc * 2 + 1] << 8; pc++; ms += 0.0015 / mhz; awake += 0.0015 / mhz; int d = o >> 4 & 31, s = (o >> 5 & 16) | (o & 15), a = (o >> 5 & 0x30) | (o & 15), h = 16 + (o >> 4 & 15), K = (o >> 4 & 0xF0) | (o & 15), p = o >> 3 & 31, bit = 1 << (o & 7), top = o & 0xF000;
+      if (due && ms >= due) { io[0x21] |= 0x80; due = 0; if (io[0x21] & 0x40) due = ms + ((io[0x21] & 0x27) == 5 ? 500 : 16); }
       if (adc && ms >= adc) { adc = 0; conv++; int v = ref * 1024 / vcc + 0.5; if (conv < 20) v = v * 7 / 10; if (v > 1023) v = 1023; io[4] = v; io[5] = v >> 8; io[6] &= ~0x40; }     // the reference needs time to settle
       if (eeDone && ms >= eeDone) { eeDone = 0; io[0x1C] &= ~2; }
-      if (o == 0x94F8 || o == 0x95A8) {}
-      else if (o == 0x9588) { if (io[0x35] != 0x30 || eeDone || (io[6] & 0x80)) bad = true; slept = ms; return; }
-      else if ((o & 0xF000) == 0xE000) r[h] = K;
-      else if ((o & 0xF000) == 0x3000) { C = r[h] < K; Z = r[h] == K; }
-      else if ((o & 0xFC00) == 0x0C00) { int v = r[d] + r[s]; r[d] = v; C = v > 255; }
-      else if ((o & 0xFC00) == 0x1C00) { int v = r[d] + r[s] + C; r[d] = v; C = v > 255; }
+      if (o == 0x94F8) I = false;
+      else if (o == 0x9478) { I = true; just = true; }
+      else if (o == 0x94E8) T = false; else if (o == 0x9468) T = true;
+      else if (o == 0x95A8) {}
+      else if (o == 0x9508) pc = pop(); else if (o == 0x9518) { pc = pop(); I = true; }
+      else if (o == 0x9588) { if (io[0x35] != 0x30 || eeDone || (io[6] & 0x80) || (I && (io[0x21] & 0x40))) bad = true; slept = ms; asleep = true; conv = 0; }
+      else if (top == 0xE000) r[h] = K;
+      else if (top == 0x3000) { C = r[h] < K; Z = r[h] == K; }
+      else if (top == 0x5000) { C = r[h] < K; r[h] -= K; Z = !r[h]; }
+      else if (top == 0x4000) { int v = r[h] - K - C; r[h] = v; C = v < 0; Z = Z && !r[h]; }
+      else if (top == 0x6000) { r[h] |= K; Z = !r[h]; } else if (top == 0x7000) { r[h] &= K; Z = !r[h]; }
+      else if ((o & 0xFE00) == 0x9600) { int q = 24 + (o >> 3 & 6), k = (o >> 2 & 0x30) | (o & 15), v = r[q] | r[q + 1] << 8; v += o & 0x100 ? -k : k; C = v < 0 || v > 65535; r[q] = v; r[q + 1] = v >> 8; Z = !(v & 65535); }
+      else if ((o & 0xFC00) == 0x1400) { C = r[d] < r[s]; Z = r[d] == r[s]; } else if ((o & 0xFC00) == 0x0400) { int v = r[d] - r[s] - C; C = v < 0; Z = Z && !(v & 255); }
+      else if ((o & 0xFC00) == 0x0C00) { int v = r[d] + r[s]; r[d] = v; C = v > 255; Z = !r[d]; }
+      else if ((o & 0xFC00) == 0x1C00) { int v = r[d] + r[s] + C; r[d] = v; C = v > 255; Z = !r[d]; }
       else if ((o & 0xFC00) == 0x2C00) r[d] = r[s];
-      else if ((o & 0xFC00) == 0x2400) r[d] ^= r[s];
-      else if ((o & 0xFE0F) == 0x9400) r[d] = ~r[d];
-      else if ((o & 0xFE0F) == 0x9403) r[d]++;
+      else if ((o & 0xFC00) == 0x2400) { r[d] ^= r[s]; Z = !r[d]; }
+      else if ((o & 0xFE0F) == 0x9400) { r[d] = ~r[d]; Z = !r[d]; C = true; }
+      else if ((o & 0xFE0F) == 0x9403) { r[d]++; Z = !r[d]; }
       else if ((o & 0xFE0F) == 0x940A) { r[d]--; Z = !r[d]; }
-      else if ((o & 0xFC07) == 0xF400 || (o & 0xFC07) == 0xF401) { if (!(o & 1 ? Z : C)) pc += (int)(o << 22) >> 25; }
+      else if (top == 0xF000 && !(o & 0x800)) { int b3 = o & 7; bool v = b3 == 0 ? C : b3 == 1 ? Z : T; if (b3 != 0 && b3 != 1 && b3 != 6) bad = true; if (v != !!(o & 0x400)) pc += (int)(o << 22) >> 25; }
       else if ((o & 0xF800) == 0xB800) {
-        if (a == 0x21) { bool flag = io[a] & 0x80 & ~r[d]; io[a] = (r[d] & 0x7F) | flag << 7; if ((r[d] & 0x4F) == 0x45) due = ms + 500; }
+        if (a == 0x21) { bool flag = io[a] & 0x80 & ~r[d]; io[a] = (r[d] & 0x7F) | flag << 7; if (!(r[d] & 0x08)) due = !(r[d] & 0x40) ? 0 : due ? due : ms + ((r[d] & 0x27) == 5 ? 500 : 16); }
+        else if (a == 0x3A) io[a] &= ~r[d];
         else { io[a] = r[d]; if (a == 6 && (r[d] & 0xC0) == 0xC0) { adcKhz = mhz * 1000 / (1 << (r[d] & 7)); adc = ms + 13 / adcKhz; if (io[7] != 0x0C) bad = true; } }
       }
-      else if ((o & 0xF800) == 0xB000) r[d] = io[a];
+      else if ((o & 0xF800) == 0xB000) r[d] = a == 0x16 ? pins() : io[a];
       else if ((o & 0xFF00) == 0x9A00) {
-        if (p == 0x16) { io[0x18] ^= bit; if (bit == 16 && io[0x17] == 16) { if (!changes++) firstMs = ms; } else bad = true; }
+        if (p == 0x16) { io[0x18] ^= bit; if (bit == 16 && (io[0x17] & 16)) { if (!changes++) firstMs = ms; } else bad = true; }
         else if (p == 0x1C && bit == 4) armed = ms;
         else if (p == 0x1C && bit == 2) { if (armed < 0 || ms - armed > 0.004 / mhz || eeDone || io[0x1F] || !ee) { bad = true; return; } ee[io[0x1E]] = io[0x1D]; writes++; io[0x1C] |= 2; eeDone = ms + 3.4; armed = -1; }
         else io[p] |= bit;
       }
-      else if ((o & 0xFF00) == 0x9900) { if (!(io[p] & bit)) pc++; }
-      else if ((o & 0xFE08) == 0xFE00) { if (r[d] >> (o & 7) & 1) pc++; }
-      else if ((o & 0xF000) == 0xC000) pc += (int)(o << 20) >> 20;
+      else if ((o & 0xFF00) == 0x9800) io[p] &= ~bit;
+      else if ((o & 0xFF00) == 0x9900) { if (!((p == 0x16 ? pins() : io[p]) & bit)) pc++; } else if ((o & 0xFF00) == 0x9B00) { if ((p == 0x16 ? pins() : io[p]) & bit) pc++; }
+      else if ((o & 0xFE08) == 0xFE00) { if (r[d] >> (o & 7) & 1) pc++; } else if ((o & 0xFE08) == 0xFC00) { if (!(r[d] >> (o & 7) & 1)) pc++; }
+      else if (top == 0xC000 || top == 0xD000) { if (top == 0xD000) push(pc); pc += (int)(o << 20) >> 20; }
       else bad = true;
       if (pc < 0 || pc > 4095) bad = true;
     }
@@ -59,10 +79,16 @@ struct MiniAvr {
 struct FakeTiny : IspWire {
   uint8_t flash[8192], page[64], sig[3] = {0x1E, 0x93, 0x0B}, in[4] = {0}; bool absent = false, held = false, low = false, sync = false, worn = false, busy = false; int stuckBit = -1, k = 0, low_ = 0x62, runs = 0, erases = 0, writes = 0, fuseWrites = 0, holds = 0, frees = 0, waited = 0, noErase = 0, lazy = 0; uint8_t ee[256], osc[2] = {0x5A, 0x61}; double vcc = 3.3, ref = 1.1; bool keepEe = false, dead = false, freed = false; int freeMs = 0; MiniAvr cpu;
   FakeTiny() { for (int i = 0; i < 8192; i++) flash[i] = i * 7; memset(page, 0xFF, 64); memset(ee, 0xFF, 256); }
-  void hold(bool on) override { if (on && freed && freeMs >= 100 && !dead) { runs++; cpu = MiniAvr(); cpu.mhz = ((low_ & 15) == 1 ? 16.5 : 8) / (low_ & 0x80 ? 1 : 8); cpu.vcc = vcc; cpu.ref = ref; cpu.ee = ee; cpu.run(flash, freeMs - 70); } freed = !on; freeMs = 0;      // 70 ms: the start delay of the chip
+  // The chip lives on between the calls when the button program is in it. link: the deck talks to it.
+  MiniAvr live; bool alive = false, linked = false, cut = false; double t0 = 0; int links = 0, unlinks = 0;
+  void pass(double ms) { if (alive) { t0 += ms; live.vcc = vcc; live.ref = ref; if (t0 > 0) live.run(flash, t0); } }
+  void link(bool on) override { on ? links++ : unlinks++; linked = on; live.outside(2, true); } void sckLow(bool l) override { if (!linked) abort(); if (!cut) live.outside(2, !l); }
+  bool miso() override { return !alive || cut || absent || t0 <= 0 || live.out(1); } void waitUs(int us) override { pass(us / 1000.0); }
+  void hold(bool on) override { if (on) alive = false; else if (!dead && flash[0] == 0x02 && flash[1] == 0xC0) { alive = true; t0 = -70; live = MiniAvr(); live.mhz = ((low_ & 15) == 1 ? 16.5 : 8) / (low_ & 0x80 ? 1 : 8); }
+    if (on && freed && freeMs >= 100 && !dead) { runs++; cpu = MiniAvr(); cpu.mhz = ((low_ & 15) == 1 ? 16.5 : 8) / (low_ & 0x80 ? 1 : 8); cpu.vcc = vcc; cpu.ref = ref; cpu.ee = ee; cpu.run(flash, freeMs - 70); } freed = !on; freeMs = 0;      // 70 ms: the start delay of the chip
     on ? holds++ : frees++; held = on; low = on; sync = false; k = 0; }
   void reset(bool l) override { low = l; k = 0; if (lazy && l) lazy--; sync = l && !lazy; waited = 0; }
-  void waitMs(int ms) override { waited += ms; if (freed) freeMs += ms; busy = false; }
+  void waitMs(int ms) override { waited += ms; if (freed) freeMs += ms; pass(ms); busy = false; }
   uint8_t swap(uint8_t v) override {
     if (absent || !held || !low || !sync || waited < 20) return 0xFF;
     uint8_t out = k ? in[k - 1] : 0; in[k] = v; int w = (in[1] & 15) << 8 | in[2];
@@ -142,7 +168,8 @@ static void shot(const char* name, bool both = true) {
 }
 static void press(uint8_t code, char ch = 0, bool rep = false, bool ctrl = false) { Key k; k.code = code; k.ch = ch; k.repeat = rep; k.ctrl = ctrl; d->key(k, now); now += 20; d->tick(now); }
 static void type(const char* t) { for (; *t; t++) *t == '\n' ? press(KEY_ENTER) : press(4, *t); }
-static void menuOpen(char c) { d->toMenu(); press(0x1E, c); }
+static void menuOpen(char c) { d->toMenu(); if (strchr("670", c)) { press(0x1E, '8'); CHECK(d->inSettings && !d->current()); press(0x1E, c == '7' ? '1' : c == '6' ? '2' : '3'); } else press(0x1E, c == '8' ? '6' : c == '9' ? '7' : c); }      // 6 keyboard, 7 update, 0 ATtiny: in Settings now
+static void avrOpen(AvrApp::Job j);
 static WifiNet net(const char* name, int rssi, int ch, const char* lock, uint8_t id) { WifiNet w; w.name = name; w.rssi = rssi; w.channel = ch; w.lock = lock; w.id[5] = id; return w; }
 
 static void storageTest() {
@@ -264,7 +291,7 @@ static void oneButtonTest() {                                             // the
   C(); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hopping); shot("75-prg-sniffer"); L(); C(); D(); CHECK(lora.page == LoraApp::SPECTRUM); for (int i = 0; i < 20; i++) d->tick(now += 12); C(); for (int i = 0; i < 20; i++) d->tick(now += 12); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hunting); L(); CHECK(lora.page == LoraApp::SPECTRUM); L(); C(); D(); CHECK(lora.page == LoraApp::WATCH); shot("86-prg-watch");
   now += 130000; d->tick(now); L(); CHECK(lora.page == LoraApp::WATCH); L(); CHECK(lora.page == LoraApp::HOME && !lora.watching); L(); CHECK(!d->current() && !b.radio);
   LittleFS.files["/n/00099.txt"] = "Line one\nLine two\nLine three"; while (d->menu.sel != 0) C(); D(); C(); D(); CHECK(notes.editing && notes.id == 99); std::string was = notes.text; for (int i = 0; i < 9; i++) { C(); D(); } CHECK(notes.text == was && !notes.dirty); L(); CHECK(!notes.editing && d->current() == &notes); L(); CHECK(!d->current());
-  while (d->menu.sel != 6) C(); b.ni = NetInfo(); b.ni.ssid = "Home"; int installs = b.installs; D(); D(); CHECK(upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; D(); CHECK(b.installs == installs + 1); L(); L(); b.ni = NetInfo(); CHECK(!d->current());
+  while (d->menu.sel != 7) C(); b.ni = NetInfo(); b.ni.ssid = "Home"; int installs = b.installs; D(); CHECK(d->inSettings); D(); D(); CHECK(upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; D(); CHECK(b.installs == installs + 1); L(); L(); b.ni = NetInfo(); CHECK(!d->current());
   b.kb.link = LINK_READY; d->tick(now);
 }
 static void updateTest() {
@@ -308,29 +335,30 @@ static void vpnTest() {
   v.online = true; v.state = "online"; v.address = "100.127.255.254"; v.direct = 12; v.relay = 3; v.freeK = 110; v.bigK = 32; v.lowK = 72; pic("98-vpn-online"); v.answer = "200 1234B 250ms"; v.input = "get 100.101.102.103:8000/long/path"; pic("99-vpn-get");
   v.answer = std::string(90, 'x'); v.address = std::string(60, 'y'); v.input = std::string(160, 'z'); pic("99b-vpn-long");
 }
+static void avrOpen(AvrApp::Job j) { menuOpen('0'); CHECK(avrApp.list.sel == 0); for (int i = 0; i < j; i++) press(KEY_DOWN); press(KEY_ENTER); }
 static void avrRun() { CHECK(avrApp.page == AvrApp::WORK); for (int i = 0; i < 400 && avrApp.page == AvrApp::WORK; i++) { d->draw(*s, now); now += 20; d->tick(now); } }
 static void avrTest() {
   FakeTiny& t = b.tiny; CHECK(!t.held && t.fuseWrites == 0); t = FakeTiny(); b.kb.link = LINK_READY; int ms;      // the random keys have used it already
-  menuOpen('0'); CHECK(d->current() == &avrApp); shot("b0-avr"); press(KEY_END); press(KEY_ENTER); shot("b1-avr-wires"); press(KEY_ESC); CHECK(avrApp.page == AvrApp::HOME);
-  press(KEY_UP); press(KEY_UP); press(KEY_ENTER); shot("b2-avr-check"); avrRun(); CHECK(avrApp.isp.state == AvrIsp::OK && t.erases == 0 && !t.held); shot("b3-avr-found"); press(KEY_ENTER);
-  press(KEY_HOME); press(KEY_ENTER); CHECK(avrApp.page == AvrApp::ASK && t.holds == t.frees); shot("b4-avr-ask"); d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(avrApp.page == AvrApp::ASK); press(KEY_ESC); CHECK(avrApp.page == AvrApp::HOME && t.erases == 0);
+  menuOpen('0'); CHECK(d->current() == &avrApp); shot("b0-avr"); press(KEY_END); press(KEY_ENTER); shot("b1-avr-wires"); press(KEY_DOWN); shot("b1b-avr-wires"); press(KEY_ESC); CHECK(avrApp.page == AvrApp::HOME);
+  avrOpen(AvrApp::CHECK); shot("b2-avr-check"); avrRun(); CHECK(avrApp.isp.state == AvrIsp::OK && t.erases == 0 && !t.held); shot("b3-avr-found"); press(KEY_ENTER);
+  avrOpen(AvrApp::BLINK); CHECK(avrApp.page == AvrApp::ASK && t.holds == t.frees); shot("b4-avr-ask"); d->pointer(0, 0, 0, 1, now); d->pointer(0, 0, 0, 0, now); CHECK(avrApp.page == AvrApp::ASK); press(KEY_ESC); CHECK(avrApp.page == AvrApp::HOME && t.erases == 0);
   // the whole way with the PRG button only
   auto btn = [&](Button::Event e) { d->button(e, now); }; btn(Button::DOUBLE); btn(Button::DOUBLE); shot("b5-avr-write"); avrRun(); CHECK(avrApp.isp.state == AvrIsp::OK && t.erases == 1 && t.writes == 1 && !t.held); shot("b6-avr-ok");
   MiniAvr m; m.run(t.flash, 10000); int c = m.changes; ms = m.firstMs; CHECK(!m.bad); CHECK(c >= 19 && c <= 20 && ms >= 490 && ms <= 510); for (int i = 30; i < 8192; i++) if (t.flash[i] != 0xFF) { CHECK(false); break; }
-  btn(Button::LONG); CHECK(avrApp.page == AvrApp::HOME); btn(Button::LONG); CHECK(!d->current());
+  btn(Button::LONG); CHECK(avrApp.page == AvrApp::HOME); btn(Button::LONG); CHECK(!d->current() && d->inSettings);
   // everything that can go wrong
-  auto bad = [&](AvrIsp::State want, const char* pic) { menuOpen('0'); press(KEY_HOME); press(KEY_ENTER); press(KEY_ENTER); avrRun(); CHECK(avrApp.page == AvrApp::RESULT && avrApp.isp.state == want && !t.held); shot(pic); };
+  auto bad = [&](AvrIsp::State want, const char* pic) { avrOpen(AvrApp::BLINK); press(KEY_ENTER); avrRun(); CHECK(avrApp.page == AvrApp::RESULT && avrApp.isp.state == want && !t.held); shot(pic); };
   int e = t.erases; t.absent = true; bad(AvrIsp::NO_CHIP, "b7-avr-no-chip"); t.absent = false; t.sig[1] = 0x92; bad(AvrIsp::WRONG_CHIP, "b8-avr-wrong"); CHECK(t.erases == e); t.sig[1] = 0x93;
   t.stuckBit = 21; bad(AvrIsp::BAD_VERIFY, "b9-avr-verify"); CHECK(avrApp.isp.badAt == 21); t.stuckBit = -1; t.noErase = 1; bad(AvrIsp::BAD_ERASE, "ba-avr-erase"); t.noErase = 0;
   t.lazy = 3; bad(AvrIsp::OK, "bb-avr-third-try");                                                                       // the chip answers only after some pulses
-  menuOpen('0'); press(KEY_HOME); press(KEY_ENTER); press(KEY_ENTER); d->draw(*s, now); d->tick(now); CHECK(t.held); d->toMenu(); CHECK(!t.held);      // left in the middle
+  avrOpen(AvrApp::BLINK); press(KEY_ENTER); d->draw(*s, now); d->tick(now); CHECK(t.held); d->toMenu(); CHECK(!t.held);      // left in the middle
   AvrIsp p; static uint8_t full[8192]; for (int i = 0; i < 8192; i++) full[i] = random() >> 3; p.start(t, full, 8192); while (p.state == AvrIsp::BUSY) { int q = p.percent(); p.step(); CHECK(p.percent() >= q && p.percent() <= 100); }
   CHECK(p.state == AvrIsp::OK && !memcmp(full, t.flash, 8192)); p.start(t, full, 65); while (p.state == AvrIsp::BUSY) p.step(); CHECK(p.state == AvrIsp::OK && t.flash[64] == full[64] && t.flash[65] == 0xFF);
   p.start(t, full, 8193); CHECK(p.state == AvrIsp::TOO_BIG && !t.held); CHECK(t.fuseWrites == 0 && !t.held);
 }
 static void voltTest() {
   FakeTiny& t = b.tiny; t = FakeTiny(); b.kb.link = LINK_READY; auto btn = [&](Button::Event e) { d->button(e, now); };
-  auto go = [&] { menuOpen('0'); press(KEY_HOME); press(KEY_DOWN); press(KEY_DOWN); press(KEY_ENTER); CHECK(avrApp.page == AvrApp::ASK && avrApp.job == AvrApp::MEASURE); press(KEY_ENTER); avrRun(); CHECK(!t.held && t.fuseWrites == 0); };
+  auto go = [&] { avrOpen(AvrApp::MEASURE); CHECK(avrApp.page == AvrApp::ASK && avrApp.job == AvrApp::MEASURE); press(KEY_ENTER); avrRun(); CHECK(!t.held && t.fuseWrites == 0); };
   b.saveNumber("avrcal", 0); b.saveNumber("avrosc", 0); t.vcc = 3.28; t.ref = 1.16;                            // the reference of this chip is 5 % off
   go(); CHECK(avrApp.page == AvrApp::VOLT && !avrApp.calibrated && t.erases == 1 && t.runs == 1); CHECK(!t.cpu.bad && t.cpu.slept > 0 && t.cpu.slept < 100 && t.cpu.writes == 4 && t.cpu.adcKhz == 125);
   CHECK(abs(avrApp.volts() - 3110) < 12); shot("c0-avr-volt-raw");
@@ -345,7 +373,31 @@ static void voltTest() {
   t.keepEe = true; t.dead = true; for (int i = 0; i < 300; i++) { go(); CHECK(avrApp.page == AvrApp::RESULT); } shot("c5-avr-no-result"); t.dead = false; go(); CHECK(avrApp.page == AvrApp::VOLT); t.keepEe = false;
   t.ee[0] = 0; t.absent = true; go(); CHECK(avrApp.page == AvrApp::RESULT && avrApp.isp.state == AvrIsp::NO_CHIP); t.absent = false;
   t.low_ = 0xE2; go(); CHECK(avrApp.page == AvrApp::VOLT && t.cpu.adcKhz == 125); t.low_ = 0xE1; go(); CHECK(avrApp.page == AvrApp::VOLT && t.cpu.adcKhz > 100 && t.cpu.adcKhz < 200);   // other clocks (Digispark)
-  t.low_ = 0x62; menuOpen('0'); press(KEY_HOME); press(KEY_DOWN); press(KEY_DOWN); press(KEY_ENTER); press(KEY_ENTER); for (int i = 0; i < 12; i++) { d->draw(*s, now); d->tick(now); } CHECK(avrApp.page == AvrApp::WORK); press(KEY_ESC); CHECK(!t.held && avrApp.page == AvrApp::HOME); d->toMenu();
+  t.low_ = 0x62; avrOpen(AvrApp::MEASURE); press(KEY_ENTER); for (int i = 0; i < 12; i++) { d->draw(*s, now); d->tick(now); } CHECK(avrApp.page == AvrApp::WORK); press(KEY_ESC); CHECK(!t.held && avrApp.page == AvrApp::HOME); d->toMenu();
+}
+static void tinyButtonTest() {
+  FakeTiny& t = b.tiny; t = FakeTiny(); b.kb.link = LINK_READY; b.saveNumber("avrosc", 0); t.vcc = 3.35; t.ref = 1.07; MiniAvr& m = t.live;
+  auto led = [&] { return !!(m.io[0x18] & 16) && (m.io[0x17] & 16); }; auto push = [&](int ms) { for (int i = 0; i < 6; i++) { m.outside(3, i & 1); t.pass(1.5); } m.outside(3, false); t.pass(ms); }; auto let = [&](int ms) { for (int i = 0; i < 6; i++) { m.outside(3, !(i & 1)); t.pass(1.5); } m.outside(3, true); t.pass(ms); };      // with bounces
+  auto wait = [&](int ms) { for (int i = 0; i < ms; i += 20) { now += 20; t.pass(20); d->tick(now); d->draw(*s, now); } };
+  avrOpen(AvrApp::WATCH); CHECK(avrApp.page == AvrApp::LIVE); wait(100); CHECK(!avrApp.sum); shot("d0-avr-no-answer"); press(KEY_ENTER); CHECK(avrApp.page == AvrApp::LIVE); press(KEY_ESC);
+  avrOpen(AvrApp::BUTTON); CHECK(avrApp.page == AvrApp::ASK); shot("d1-avr-ask"); press(KEY_ENTER); avrRun(); CHECK(avrApp.page == AvrApp::LIVE && t.erases == 1 && !t.held && t.fuseWrites == 0 && t.alive);
+  wait(1500); CHECK(avrApp.sum && !avrApp.led && !avrApp.down && !avrApp.calibrated && m.adcKhz == 125 && !m.bad); shot("d2-avr-live");
+  push(200); CHECK(led()); wait(800); CHECK(avrApp.led && avrApp.down); shot("d3-avr-live-on"); let(300); CHECK(led()); wait(800); CHECK(avrApp.led && !avrApp.down);
+  press(KEY_ENTER); CHECK(avrApp.page == AvrApp::SET); press(4, '3'); press(4, '3'); press(4, '5'); press(KEY_ENTER); CHECK(avrApp.page == AvrApp::LIVE && avrApp.calibrated && abs(avrApp.volts() - 3350) <= 1); shot("d4-avr-live-ok");
+  t.vcc = 2.9; wait(900); CHECK(avrApp.calibrated && abs(avrApp.volts() - 2900) < 20 && avrApp.led); t.vcc = 3.35;                                    // it is a new value, and the LED did not change
+  press(KEY_ESC); CHECK(!t.linked && t.links == t.unlinks);
+  // the chip alone: short presses, glitches, 5 seconds, and sleep
+  push(60); CHECK(!led()); let(100); push(60); CHECK(led()); let(100); m.outside(3, false); t.pass(4); m.outside(3, true); t.pass(100); CHECK(led());
+  push(4800); CHECK(!led()); let(200); push(100); CHECK(led()); let(100); CHECK(led()); push(100); let(100); CHECK(!led());                                    // on: pressing switches it off at once
+  push(4800); CHECK(led()); t.pass(400); CHECK(!led()); t.pass(20000); CHECK(!led()); let(500); CHECK(!led());                                          // off: on, and after 5 s off again; letting go changes nothing
+  push(100); let(100); CHECK(led()); double was = m.awake; CHECK(m.asleep); t.pass(60000); CHECK(m.awake == was && m.asleep && led() && !m.bad);              // a minute asleep, the LED stays on
+  // the deck disappears in the middle, or holds the wire low for ever: the button still works, and the next question too
+  t.link(true); t.sckLow(true); t.pass(40); for (int i = 0; i < 9; i++) { t.sckLow(false); t.pass(.3); t.sckLow(true); t.pass(.3); } t.pass(1500); CHECK(t.miso() && m.asleep); push(100); let(100); CHECK(!led()); t.sckLow(false); t.pass(5); t.link(false); AvrValues v; CHECK(avrAsk(t, v) && !v.led && v.osc[0] == 0x5A && v.osc[1] == 0x61);
+  m.outside(2, false); t.pass(.05); m.outside(2, true); t.pass(400); CHECK(m.asleep && avrAsk(t, v)); CHECK(m.low > 0x240);
+  for (int i = 0; i < 300; i++) { bool on = led(); if (random() & 1) { push(40 + random() % 100); let(random() % 90 + 40); on = !on; } CHECK(led() == on); t.pass((random() % 1000) / 37.0); CHECK(avrAsk(t, v) && v.led == on && !m.bad); }
+  // the wire breaks: no old number on the screen
+  avrOpen(AvrApp::WATCH); wait(900); CHECK(avrApp.sum); t.cut = true; wait(900); CHECK(!avrApp.sum); t.cut = false; wait(900); CHECK(avrApp.sum && avrApp.calibrated); d->toMenu();
+  for (uint8_t f : {0xE2, 0xE1}) { t.low_ = f; avrOpen(AvrApp::BUTTON); press(KEY_ENTER); avrRun(); wait(1500); CHECK(avrApp.sum && avrApp.calibrated && abs(avrApp.volts() - 3350) < 20 && !m.bad); push(100); CHECK(led()); let(100); push(5300); let(100); CHECK(!led()); d->toMenu(); }     // faster clocks
 }
 static void sdrTest() {
   b.kb.link = LINK_READY; b.ni = NetInfo(); b.sd = SdrInfo(); menuOpen('9'); CHECK(d->current() == &sdrApp); shot("a0-sdr-old-layout"); press(KEY_ENTER); CHECK(sdrApp.page == SdrApp::HOME); press(KEY_ESC); CHECK(!d->current());
@@ -395,13 +447,13 @@ int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
   storageTest(); wrapTest(); updateTest(); buttonTest(); loraCoreTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&kbApp, (App*)&upd, (App*)&vpn, (App*)&sdrApp, (App*)&avrApp}) d->add(a);
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&vpn, (App*)&sdrApp}) d->add(a); for (App* a : {(App*)&upd, (App*)&kbApp, (App*)&avrApp}) d->add(a, true);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
   b.kb.link = LINK_READY; b.kb.name = "Mini Keyboard"; b.kb.battery = 85; d->tick(now); CHECK(!d->current()); shot("03-menu");
   // menu keys
-  press(KEY_UP); CHECK(d->menu.sel == 9); shot("03b-menu-end"); press(KEY_DOWN); CHECK(d->menu.sel == 0);
+  press(KEY_UP); CHECK(d->menu.sel == 7); shot("03b-menu-end"); press(KEY_ENTER); CHECK(d->inSettings && !d->current()); shot("03c-settings"); press(KEY_ESC); CHECK(!d->inSettings && d->menu.sel == 7); d->button(Button::DOUBLE, now); d->button(Button::CLICK, now); d->button(Button::DOUBLE, now); CHECK(d->current() == &kbApp); d->button(Button::LONG, now); CHECK(!d->current() && d->inSettings); d->button(Button::LONG, now); CHECK(!d->inSettings); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
   d->button(Button::CLICK, now); CHECK(d->menu.sel == 1); d->button(Button::DOUBLE, now); CHECK(d->current() == &wifi && b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && !b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && d->menu.sel == 1);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
@@ -470,7 +522,7 @@ int main() {
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }
   CHECK(big.bad == 0);
-  vpnTest(); chatTest(); sdrTest(); avrTest(); voltTest();
+  vpnTest(); chatTest(); sdrTest(); avrTest(); voltTest(); tinyButtonTest();
   Repeater rp; Key k; rp.press(k, 100); CHECK(!rp.due(500) && rp.due(560) && !rp.due(600) && rp.due(640)); rp.check(false); CHECK(!rp.due(9999));
   printf("OK: %d checks, %d snake games, best %d\n", n, games, most);
 }

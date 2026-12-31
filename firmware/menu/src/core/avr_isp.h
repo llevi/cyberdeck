@@ -12,6 +12,11 @@ class IspWire {
   virtual void reset(bool low) = 0;         // low, or let go (the chip pulls it up itself)
   virtual uint8_t swap(uint8_t out) = 0;    // 8 bits, highest first, slow enough for a chip at 128 kHz
   virtual void waitMs(int ms) = 0;
+  // For avr_link.h, while the chip runs. Nothing is ever driven high here: the pull-ups do it.
+  virtual void link(bool on) = 0;           // true: SCK let go, MISO is an input with pull-up. false: all four are inputs
+  virtual void sckLow(bool low) = 0;
+  virtual bool miso() = 0;
+  virtual void waitUs(int us) = 0;
 };
 
 struct AvrChip { uint8_t sig[3] = {0}, low = 0, high = 0, ext = 0, lock = 0, osc[2] = {0}, ee[4] = {0}; };   // osc: factory numbers, a little different in every chip; ee: start of the EEPROM

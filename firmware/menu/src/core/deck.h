@@ -50,22 +50,29 @@ class KeyboardApp : public App {
 class Deck {
  public:
   explicit Deck(Board& board) : b(board) {}
-  void add(App* a) { apps.push_back(a); }
+  void add(App* a, bool setting = false) { (setting ? settings : apps).push_back(a); }      // setting: in the Settings submenu
   void start(uint32_t now, App* first = nullptr) { if (first) { open(first, now); untilReady = true; } }
   App* current() const { return app; }
-  void toMenu() { if (app) { app->end(b); app = nullptr; } untilReady = false; }
+  void toMenu() { close(); inSettings = false; }
 
   void key(Key k, uint32_t now) {
     if (k.code == 0x58) k.code = KEY_ENTER;                            // Enter on the number pad
     untilReady = false;
     if (app) {
-      if (!app->key(b, k, now) && (k.code == KEY_ESC || k.code == KEY_BACK) && !k.repeat) toMenu();
+      if (!app->key(b, k, now) && (k.code == KEY_ESC || k.code == KEY_BACK) && !k.repeat) close();
       return;
     }
-    if (menu.key(k, apps.size())) return;
-    if (k.code == KEY_ENTER && !k.repeat) open(apps[menu.sel], now);
-    else if (k.code == KEY_RIGHT && !k.repeat && !k.pad) open(apps[menu.sel], now);
-    else if (k.ch >= '0' && k.ch <= '9' && (k.ch + 9 - '0') % 10 < (int)apps.size()) { menu.sel = (k.ch + 9 - '0') % 10; open(apps[menu.sel], now); }     // 0 = the tenth
+    if (inSettings) {
+      if (sub.key(k, settings.size()) || k.repeat) return;
+      if (k.code == KEY_ESC || k.code == KEY_BACK || (k.code == KEY_LEFT && !k.pad)) inSettings = false;
+      else if (k.code == KEY_ENTER || (k.code == KEY_RIGHT && !k.pad)) open(settings[sub.sel], now);
+      else if (k.ch >= '1' && k.ch < '1' + (int)settings.size()) { sub.sel = k.ch - '1'; open(settings[sub.sel], now); }
+      return;
+    }
+    if (menu.key(k, count())) return;
+    if (k.code == KEY_ENTER && !k.repeat) choose(now);
+    else if (k.code == KEY_RIGHT && !k.repeat && !k.pad) choose(now);
+    else if (k.ch >= '0' && k.ch <= '9' && !k.repeat && (k.ch + 9 - '0') % 10 < count()) { menu.sel = (k.ch + 9 - '0') % 10; choose(now); }     // 0 = the tenth
   }
   // Touchpad: movement becomes arrow keys, left button Enter, right button Esc.
   void pointer(int dx, int dy, int wheel, uint32_t buttons, uint32_t now) {
@@ -118,19 +125,23 @@ class Deck {
       return;
     }
     std::string state = i.link == LINK_READY ? (i.battery < 0 ? "ok" : std::to_string(i.battery) + "%") : i.link == LINK_CONNECT ? "connecting" : "no keyboard";
-    s.bar("Deck", state);
-    menu.draw(s, apps.size(), NORMAL, [&](int n) { return std::to_string(n + 1) + " " + apps[n]->name(); });
+    s.bar(inSettings ? "Settings" : "Deck", state);
+    if (inSettings) { sub.draw(s, settings.size(), NORMAL, [&](int n) { return std::to_string(n + 1) + " " + settings[n]->name(); }); return; }
+    menu.draw(s, count(), NORMAL, [&](int n) { return std::to_string(n + 1) + " " + (n < (int)apps.size() ? apps[n]->name() : "Settings"); });
   }
-  List menu;
+  List menu, sub; bool inSettings = false;
 
  private:
   static constexpr int STEP = 45;
   Board& b;
-  std::vector<App*> apps;
+  std::vector<App*> apps, settings;
   App* app = nullptr;
   bool untilReady = false, wasReady = false, lost = false;
   int ax = 0, ay = 0;
   uint32_t lastMove = 0, held = 0;
+  int count() const { return apps.size() + !settings.empty(); }       // "Settings" is the last line
+  void close() { if (app) { app->end(b); app = nullptr; } untilReady = false; }
+  void choose(uint32_t now) { if (menu.sel < (int)apps.size()) open(apps[menu.sel], now); else { inSettings = true; sub = List(); } }
   void open(App* a, uint32_t now) { app = a; a->begin(b, now); }
   void pad(uint8_t code, uint32_t now) { Key k; k.code = code; k.pad = true; key(k, now); }
 };

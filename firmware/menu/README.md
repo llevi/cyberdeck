@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, updates over Wi-Fi, a VPN mode (Tailscal
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.10-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.11-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -13,7 +13,7 @@ This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi n
 firmware is in the notes area: then use "Erase Flash" once and install again (not if you already have notes!).
 
 ## Update over Wi-Fi
-Open **Update** in the menu, choose **Check for update**, choose your network and type its password. The deck shows
+Open **Settings > Update** in the menu, choose **Check for update**, choose your network and type its password. The deck shows
 the new version and asks before it installs. Notes, pairing and Wi-Fi stay. Nothing happens by itself: Wi-Fi is on
 only during a scan, a check or an install.
 
@@ -55,7 +55,7 @@ Outside the EU, other rules apply: change `deckChannel()` in `src/core/lora.h` f
 Connects the deck to your own Tailscale network with [MicroLink](https://github.com/CamM2325/microlink), an unofficial library
 that is still young. Tailscale Inc. has nothing to do with this project.
 
-1. Save your Wi-Fi in **Update** first. Then open **VPN** and press Enter: the deck restarts into the VPN mode, because
+1. Save your Wi-Fi in **Settings > Update** first. Then open **VPN** and press Enter: the deck restarts into the VPN mode, because
    Tailscale needs most of the memory. The other apps do not run there.
 2. The first time, a QR code appears. Scan it and log in to Tailscale. No key has to be typed. The deck is called `cyberdeck`.
 3. The screen shows the address in the tailnet, the devices (`direct`, or through a `relay`) and the free memory in KB.
@@ -90,11 +90,11 @@ the SDR over USB, press RST instead.
 - It needs the flash layout of 1.8. A deck with an older menu gets it once by USB, in four parts. This keeps the notes,
   the pairing, Wi-Fi and the logins, because nothing is written at 0x9000 (settings) and 0x670000 (notes):
 
-      esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.10-bootloader.bin 0x8000 deck-1.10-partitions.bin \
-        0xe000 deck-menu-1.10-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
+      esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.11-bootloader.bin 0x8000 deck-1.11-partitions.bin \
+        0xe000 deck-menu-1.11-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
 
 - Without the new layout everything else works; the SDR page then says "No place for the SDR".
-- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.10-usb-0x0.bin` at 0x0;
+- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.11-usb-0x0.bin` at 0x0;
   this deletes pairing, Wi-Fi and logins, but not the notes.
 - "Check for update" on the SDR page gets a newer SDR over Wi-Fi (`ota/sdr.json`).
 
@@ -106,7 +106,7 @@ the SDR over USB, press RST instead.
 | 0x670000 | notes, 1.5 MB |
 
 ## ATtiny85 programmer
-**ATtiny85** in the menu writes a small test program to an ATtiny85 chip and checks every byte. The blink test works on a real chip (2026-12-31).
+**Settings > ATtiny85** writes small programs to an ATtiny85 chip and checks every byte. The blink test works on a real chip (2026-12-31).
 
 | Heltec | ATtiny85 leg |
 |---|---|
@@ -119,6 +119,10 @@ the SDR over USB, press RST instead.
 Leg 1 is next to the dot or the notch. Connect the wires while the deck has no power. Only 3V3, never 5V: the ESP32 pins
 can't take 5 V. A 100 nF capacitor between legs 8 and 4 helps. For the test: leg 3 - 330 ohm to 1 k - LED (long leg) - LED (short leg) - GND.
 
+- **Write button FW**: one program for a push button (leg 2 - button - GND, no resistor) and the LED. A short press switches the LED on
+  or off. Holding the button for 5 seconds always ends with the LED off. It is off after power-up. The chip sleeps when nothing happens. Not tested on hardware yet.
+- **Button FW live** shows the voltage of the chip, the LED and the button about once a second, over the same wires, without a restart of the
+  chip (protocol: `src/core/avr_link.h`). Check chip, Measure voltage and writing do restart the chip, so the LED goes off.
 - **Write blink test** erases the whole chip first, then writes, reads everything back, and starts the chip: 1 blink per second.
 - **Check chip** changes nothing. It reads the type (1E 93 0B) and the fuses; a new chip says `62 DF FF`.
 - **Measure voltage** erases the chip too, and writes a program that measures the chip's own supply (legs 8 and 4) with its internal

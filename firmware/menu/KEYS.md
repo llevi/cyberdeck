@@ -2,8 +2,9 @@
 
 | Where | Key | What it does |
 |---|---|---|
-| Menu | Up / Down, Enter, or 1-9, 0 = the tenth | choose and open |
+| Menu | Up / Down, Enter, or 1-8 | choose and open |
 | Everywhere | Esc | go back |
+| Settings | Enter, or 1-3 | Update, Keyboard, ATtiny85 |
 | Notes list | Enter / N / D / P | open / new / delete / print all notes to USB |
 | Writing a note | type, arrows, Backspace, Delete, Home, End | edit |
 | Writing a note | Esc | save and close |
@@ -37,9 +38,9 @@
 | VPN mode | `logout`, Enter | delete the Tailscale login from the board |
 | SDR | Enter | start the SDR, or look for a new version |
 | SDR program (only PRG) | click / hold 1 s / hold 3 s | band / bars or waterfall / back to the menu |
-| ATtiny85 | Up / Down, Enter | write the blink test, check the chip, measure its voltage, show the wires |
+| ATtiny85 | Up / Down, Enter | write a program, watch the button program live, check the chip, measure its voltage, show the wires |
 | ATtiny85, "erased!" page | Enter | yes, erase and write |
-| ATtiny85, voltage | Enter | calibrate with your multimeter |
+| ATtiny85, voltage or live | Enter | calibrate with your multimeter |
 | ATtiny85, multimeter page | digits, or arrows, then Enter | set the volts (PRG: click = +1, double click = next number, then save) |
 | Keyboard | F, then Enter | forget the keyboard |
 

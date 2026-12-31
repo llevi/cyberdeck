@@ -168,7 +168,8 @@ void setup() {
   storageBegin();
   netBegin();
   bleBegin();
-  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&keyboardApp); deck.add(&updateApp); deck.add(&vpnApp); deck.add(&sdrApp); deck.add(&avrApp);
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&vpnApp); deck.add(&sdrApp);
+  deck.add(&updateApp, true); deck.add(&keyboardApp, true); deck.add(&avrApp, true);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
 }
