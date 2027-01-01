@@ -14,7 +14,7 @@ LoRa NSS 8, RST 12; USB serial (UART0) 43 / 44.
 ## What is in this repo
 | Folder | What it is | Tested on the real board |
 |---|---|---|
-| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update, VPN (Tailscale), AI chat, SDR, ATtiny85 programmer | 1.9 yes, with the ATtiny85 blink test; **"Measure voltage" (1.10), and the button program and the Settings submenu (1.11) only on the PC, not on hardware yet**. Tested before: it starts, the SDR and the way back, notes, keyboard pairing and AI chat work; VPN and subnet routes work; the LoRa range test, the spectrum and "sniff from the spectrum" worked before 1.6; the one-button control (1.3) and "Auto watch" (1.5) not yet |
+| `firmware/menu` | Deck menu: Notes, Wi-Fi scan, Bluetooth scan, LoRa playground, Snake, Update, VPN (Tailscale), AI chat, SDR, Files (WebDAV), ATtiny85 programmer | 1.9 yes, with the ATtiny85 blink test; the button program and Settings (1.11) work too; **the power switch program and the better button filter (1.12) and Files (1.14) only on the PC, not on hardware yet**. Tested before: it starts, the SDR and the way back, notes, keyboard pairing and AI chat work; VPN and subnet routes work; the LoRa range test, the spectrum and "sniff from the spectrum" worked before 1.6; the one-button control (1.3) and "Auto watch" (1.5) not yet |
 | `firmware/ble-test` | Keyboard and touchpad test 1.0 | yes |
 | `firmware/esp-sdr` | Our changes to ESP-SDR: serial at 921600, and a spectrum on the OLED. The menu starts it as a second program | yes |
 | `ota` | The newest deck menu and SDR, for updates over Wi-Fi | downloading the SDR over Wi-Fi: not yet |
@@ -32,8 +32,8 @@ If Connect fails: hold PRG, press and release RST, release PRG, try again.
 
 | File | Address | Keyboard pairing | Notes |
 |---|---|---|---|
-| `deck-menu-1.11-usb-0x0.bin` (new board) | `0x0` | erased | kept |
-| `deck-menu-1.11-usb-0xe000.bin` (a board with the deck menu) | `0xe000` | kept | kept |
+| `deck-menu-1.14-usb-0x0.bin` (new board) | `0x0` | erased | kept |
+| `deck-menu-1.14-usb-0xe000.bin` (a board with the deck menu) | `0xe000` | kept | kept |
 | `esp-sdr-1.0-deck-0x510000.bin` (the SDR, only with the flash layout of 1.8) | `0x510000` | kept | kept |
 | `deck-test-1.0.bin` | `0x0` | erased | not touched |
 | `esp-sdr-esp32s3-uart-921600.bin` | `0x0` | erased | not touched |
@@ -44,10 +44,10 @@ A board with menu 1.7 or older needs the new flash layout once, before the SDR f
 
 Compare the result of `sha256sum` with this list:
 
-    711260af54a690c7ed2fbe6a190962153a6be220f39ff88f115293e65556866b  deck-menu-1.11-usb-0x0.bin
-    6ee6181c5d5cbac6c4af5e0059cdacd01820081144cd262f3976da30497d209e  deck-menu-1.11-usb-0xe000.bin
-    08fbc838f805f2c12906929c17171e6ed2ff8ed2d565d8d946c3615fad871d84  deck-1.11-bootloader.bin
-    6dbbac32fb608e6966d90cc813a1319ea9e9a419987e4214e1da4e3b61b57b1c  deck-1.11-partitions.bin
+    ae0634b02d0a9cceab832f9b8c4fd510c2d3e3ed528276a9d7fca9f9c4d109a4  deck-menu-1.14-usb-0x0.bin
+    e0701ba2b7b3335f7a41b6027c65309e5ed3261be457c3a19b6fdb8d04806a97  deck-menu-1.14-usb-0xe000.bin
+    08fbc838f805f2c12906929c17171e6ed2ff8ed2d565d8d946c3615fad871d84  deck-1.14-bootloader.bin
+    6dbbac32fb608e6966d90cc813a1319ea9e9a419987e4214e1da4e3b61b57b1c  deck-1.14-partitions.bin
     cb9d6424c93b4d3a23c07bb9875ea28de8e639c268cdcaad56cbdc4782b5894e  esp-sdr-1.0-deck-0x510000.bin
     368d3030d93d79eae9bd2c77dabb6f42215e6ea0e79dbde7422385c2bb765abd  deck-test-1.0.bin
     b43928f127db851e750e97d2b29596347037ddddcca2e799fec0e538705907a9  esp-sdr-esp32s3-uart-921600.bin

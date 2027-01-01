@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, updates over Wi-Fi, a VPN mode (Tailscal
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.11-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.14-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -90,11 +90,11 @@ the SDR over USB, press RST instead.
 - It needs the flash layout of 1.8. A deck with an older menu gets it once by USB, in four parts. This keeps the notes,
   the pairing, Wi-Fi and the logins, because nothing is written at 0x9000 (settings) and 0x670000 (notes):
 
-      esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.11-bootloader.bin 0x8000 deck-1.11-partitions.bin \
-        0xe000 deck-menu-1.11-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
+      esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.12-bootloader.bin 0x8000 deck-1.12-partitions.bin \
+        0xe000 deck-menu-1.14-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
 
 - Without the new layout everything else works; the SDR page then says "No place for the SDR".
-- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.11-usb-0x0.bin` at 0x0;
+- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.14-usb-0x0.bin` at 0x0;
   this deletes pairing, Wi-Fi and logins, but not the notes.
 - "Check for update" on the SDR page gets a newer SDR over Wi-Fi (`ota/sdr.json`).
 
@@ -104,6 +104,22 @@ the SDR over USB, press RST instead.
 | 0x10000 / 0x290000 | menu A / menu B, 2.5 MB each |
 | 0x510000 | SDR, 1.375 MB |
 | 0x670000 | notes, 1.5 MB |
+
+## Files (WebDAV)
+**Files** opens folders on a WebDAV server: a storage box on the internet (HTTPS), or a NAS in your own network.
+1. Save your Wi-Fi in **Settings > Update** first.
+2. **Files > Set up the server**: address (`https://SERVER/FOLDER`), user, password. They stay in the deck's own memory.
+3. **Open the server**: read a text (16 KB at most), save a copy of it in Notes (4000 letters at most, without accents), or send a note
+   as a `.txt` file. The deck asks before it replaces a file, and it never deletes one of your files.
+
+- With `https://` the certificate of the server is checked. The deck has no clock, so it does not notice an expired certificate.
+- `http://` works too, but **without encryption**: only for your own network.
+- The password is saved on the board without encryption. Use a user of its own that sees only one folder.
+- Every step makes a new connection, so it can take a few seconds. A folder shows 150 entries at most. Wi-Fi goes off when you leave.
+- The first page of Files shows the free memory of the last connection in KB.
+- It does not work in the VPN mode.
+
+Tested on a PC against a real server (rclone); not yet on a real deck.
 
 ## ATtiny85 programmer
 **Settings > ATtiny85** writes small programs to an ATtiny85 chip and checks every byte. The blink test works on a real chip (2026-12-31).
@@ -119,8 +135,13 @@ the SDR over USB, press RST instead.
 Leg 1 is next to the dot or the notch. Connect the wires while the deck has no power. Only 3V3, never 5V: the ESP32 pins
 can't take 5 V. A 100 nF capacitor between legs 8 and 4 helps. For the test: leg 3 - 330 ohm to 1 k - LED (long leg) - LED (short leg) - GND.
 
-- **Write button FW**: one program for a push button (leg 2 - button - GND, no resistor) and the LED. A short press switches the LED on
-  or off. Holding the button for 5 seconds always ends with the LED off. It is off after power-up. The chip sleeps when nothing happens. Not tested on hardware yet.
+- **Write button + LED**: one program for a push button (leg 2 - button - GND, no resistor) and the LED. A short press switches the LED on
+  or off. Holding the button for 5 seconds always ends with the LED off. It is off after power-up. The chip sleeps when nothing happens. Button and LED work on a real chip (2026-12-31).
+- **Write power switch**: the same for a PNP transistor or a P-channel MOSFET in the plus wire (leg 3 low = on, off after every start).
+  A press switches on; only a press of 1 second switches off; 5 seconds is always off. Not tested on hardware yet.
+- Both count a press only after about 50 ms without a break, and ignore new presses for 0.3 s after a change.
+- Take the four signal wires (legs 1, 5, 6, 7) and 3V3 away before the chip gets 5 V in another circuit. For a steady start there: 100 nF
+  between legs 8 and 4, 100 to 470 uF between 5 V and GND, 10 k from leg 1 to leg 8.
 - **Button FW live** shows the voltage of the chip, the LED and the button about once a second, over the same wires, without a restart of the
   chip (protocol: `src/core/avr_link.h`). Check chip, Measure voltage and writing do restart the chip, so the LED goes off.
 - **Write blink test** erases the whole chip first, then writes, reads everything back, and starts the chip: 1 blink per second.

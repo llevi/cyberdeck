@@ -8,6 +8,7 @@
 #include "screen.h"
 #include "lora.h"
 #include "avr_isp.h"
+#include "dav.h"
 
 enum : uint8_t {  // HID usage numbers
   KEY_ENTER = 0x28, KEY_ESC = 0x29, KEY_BACK = 0x2A, KEY_TAB = 0x2B, KEY_SPACE = 0x2C,
@@ -35,6 +36,11 @@ struct NetInfo { NetState state = NET_IDLE; std::string ssid, version, problem; 
 
 struct SdrInfo { bool place = false; std::string version; };   // place: this flash layout has room for it; version empty = not installed
 
+// Files on a WebDAV server. Wi-Fi is on from the first job until filesStop, or 5 minutes without a job.
+enum FileState { FILE_IDLE, FILE_JOIN, FILE_WORK, FILE_DONE, FILE_EXISTS, FILE_ERROR };
+struct FilesInfo { FileState state = FILE_IDLE; std::string problem, url, user; unsigned freeK = 0, lowK = 0; };      // KB of memory: free with the connection open, and the lowest
+struct FileJob { enum Op { LIST, GET, PUT } op = LIST; std::string path, text; bool force = false; };      // force: replace a file that is there
+
 // Everything an app wants from the board. The PC test has its own version.
 class Board {
  public:
@@ -58,6 +64,12 @@ class Board {
   virtual void sdrCheck() = 0;                                 // like netCheck and netInstall, but for the SDR program
   virtual void sdrInstall() = 0;
   virtual std::string startSdr() = 0;                          // restarts into the SDR, or says why not
+  virtual FilesInfo files() = 0;
+  virtual void filesServer(const std::string& url, const std::string& user, const std::string& password) = 0;    // saves it
+  virtual void filesStart(const FileJob& job) = 0;
+  virtual void filesTake(DavList& list, std::string& text) = 0;  // the result of a job that is done
+  virtual void filesAck() = 0;                                 // seen: back to FILE_IDLE
+  virtual void filesStop() = 0;
   virtual std::string vpnProblem() = 0;                        // why the last VPN run ended by itself, or empty
   virtual bool storageOk() = 0;
   virtual std::vector<NoteInfo> notes() = 0;

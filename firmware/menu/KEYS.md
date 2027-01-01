@@ -2,7 +2,7 @@
 
 | Where | Key | What it does |
 |---|---|---|
-| Menu | Up / Down, Enter, or 1-8 | choose and open |
+| Menu | Up / Down, Enter, or 1-9 | choose and open |
 | Everywhere | Esc | go back |
 | Settings | Enter, or 1-3 | Update, Keyboard, ATtiny85 |
 | Notes list | Enter / N / D / P | open / new / delete / print all notes to USB |
@@ -26,6 +26,9 @@
 | Update | Enter | choose; on the "New version" page: install |
 | Update, password | type, Backspace, Enter | write the password and connect |
 | Update, working | Esc | stop |
+| Files | Enter / Esc | open / one folder up, at the top: leave |
+| Files, a text | Up, Down, Space, PgUp, PgDn, Home, End / Enter | scroll / save a copy in Notes |
+| Files, "+ Send a note here" | Enter | choose a note, change the file name, send |
 | VPN | Enter | restart into the VPN mode |
 | VPN status | Esc, or hold PRG | restart into the menu |
 | AI chat | text, then Enter | ask the AI |

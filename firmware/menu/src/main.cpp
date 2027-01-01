@@ -44,6 +44,12 @@ class HeltecBoard : public Board {
   void sdrCheck() override { netStart(false, true); }
   void sdrInstall() override { netStart(true, true); }
   std::string startSdr() override { return sdrStart(); }
+  FilesInfo files() override { return ::filesInfo(); }
+  void filesServer(const std::string& u, const std::string& n, const std::string& p) override { ::filesServer(u, n, p); }
+  void filesStart(const FileJob& j) override { ::filesStart(j); }
+  void filesTake(DavList& l, std::string& t) override { ::filesTake(l, t); }
+  void filesAck() override { ::filesAck(); }
+  void filesStop() override { ::filesStop(); }
   std::string vpnProblem() override { return ::vpnProblem(); }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
@@ -107,7 +113,7 @@ class HeltecBoard : public Board {
 static HeltecBoard board;
 static OledScreen screen(&oled);
 static Deck deck(board);
-static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp; static SdrApp sdrApp; static AvrApp avrApp;
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp; static SdrApp sdrApp; static AvrApp avrApp; static FilesApp filesApp;
 static Repeater repeater;
 static bool caps = false;
 
@@ -168,7 +174,7 @@ void setup() {
   storageBegin();
   netBegin();
   bleBegin();
-  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&vpnApp); deck.add(&sdrApp);
+  deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&vpnApp); deck.add(&sdrApp); deck.add(&filesApp);
   deck.add(&updateApp, true); deck.add(&keyboardApp, true); deck.add(&avrApp, true);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());

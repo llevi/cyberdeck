@@ -1,7 +1,10 @@
+#include "core/webdav.h"
+#undef INADDR_NONE                   // Arduino has a constant with this name
 #include "net.h"
 #include <Arduino.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <esp_heap_caps.h>
 #include <esp_http_client.h>
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
@@ -170,21 +173,73 @@ static const char* installNow(bool sdr) {
   return nullptr;
 }
 
+// ---------- Files: one job after the other, Wi-Fi stays on in between ----------
+static FilesInfo filesNow; static std::string filesPass, filesText; static FileJob filesJob; static DavList filesList;     // only with Lock
+static bool filesWanted = false, filesMode = false, session = false;
+static const char* fileWork(const FileJob& j, DavList& list, std::string& text, bool& exists) {
+  DavServer s; { Lock l; if (const char* p = davParse(filesNow.url, filesNow.user, filesPass, s)) return p; }
+  davTrust = esp_crt_bundle_attach;
+  struct Watch {                                                           // the memory while the connection is open
+    DavClient& c; enum : uint32_t { C = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT }; Watch(DavClient& x) : c(x) { heap_caps_monitor_local_minimum_free_size_start(); }
+    ~Watch() { unsigned now = heap_caps_get_free_size(C), low = heap_caps_get_minimum_free_size(C); heap_caps_monitor_local_minimum_free_size_stop(); Serial.printf("[files] free %u, lowest %u, tls %d\n", now, low, c.tlsError); Lock l; filesNow.freeK = now / 1024; filesNow.lowK = low / 1024; }
+  };
+  DavClient c(s, stop); Watch watch(c);
+  if (j.op == FileJob::LIST) return c.list(j.path, list);
+  if (j.op == FileJob::GET) return c.get(j.path, text, 16000);
+  if (!j.force) if (const char* p = c.exists(j.path, exists)) return p;
+  return exists ? nullptr : c.put(j.path, j.text);
+}
+static const char* filesSession() {
+  for (uint32_t last = millis();;) {
+    FileJob j; bool have = false;
+    { Lock l;
+      if (stop) { session = false; return nullptr; }
+      if (filesWanted) { j = std::move(filesJob); filesJob = FileJob(); filesWanted = false; filesNow.state = FILE_WORK; have = true; }
+      else if (millis() - last > 300000) { session = false; return nullptr; } }
+    if (!have) { xSemaphoreTake(wake, pdMS_TO_TICKS(1000)); continue; }
+    for (uint32_t t = millis(); WiFi.status() != WL_CONNECTED && millis() - t < 8000 && !stop;) delay(50);      // it joins again by itself
+    DavList list; std::string text; bool exists = false; const char* p = WiFi.status() == WL_CONNECTED ? fileWork(j, list, text, exists) : "Wi-Fi is gone";
+    memory("files");
+    Lock l; last = millis();
+    if (stop) continue;                                                    // nobody waits for this any more
+    filesList = std::move(list); filesText = std::move(text); filesNow.problem = p ? p : ""; filesNow.state = p ? FILE_ERROR : exists ? FILE_EXISTS : FILE_DONE;
+  }
+}
+FilesInfo filesInfo() { Lock l; return filesNow; }
+void filesServer(const std::string& u, const std::string& n, const std::string& w) {
+  Preferences p; if (p.begin("files")) { p.clear(); p.putString("url", u.c_str()); p.putString("user", n.c_str()); p.putString("pass", w.c_str()); p.end(); }
+  Lock l; filesNow.url = u; filesNow.user = n; filesPass = w;
+}
+void filesStart(const FileJob& j) {
+  { Lock l; filesJob = j; filesWanted = true; filesNow.state = FILE_JOIN; filesNow.problem.clear(); if (!session || stop) { filesMode = true; busy = true; wanted = true; session = true; } }
+  xSemaphoreGive(wake);
+}
+void filesTake(DavList& list, std::string& text) { Lock l; list = std::move(filesList); text = std::move(filesText); filesList = DavList(); filesText.clear(); filesNow.state = FILE_IDLE; }
+void filesAck() { Lock l; filesList = DavList(); filesText.clear(); filesNow.state = FILE_IDLE; }
+void filesStop() {
+  { Lock l; filesWanted = false; filesJob = FileJob(); filesList = DavList(); filesText.clear(); filesNow.state = FILE_IDLE; if (!filesMode || !busy) return; wanted = false; stop = true; }
+  xSemaphoreGive(wake);
+}
+
 static void netTask(void*) {
   for (;;) {
     xSemaphoreTake(wake, portMAX_DELAY);
-    bool inst, sdr;
-    { Lock l; if (!wanted) { busy = false; info.state = NET_IDLE; continue; } wanted = false; stop = false; inst = install; sdr = forSdr; busy = true; info.problem.clear(); info.state = NET_JOIN; }
+    bool inst, sdr, files;
+    { Lock l; if (!wanted) { busy = false; session = false; info.state = NET_IDLE; continue; } wanted = false; stop = false; inst = install; sdr = forSdr; files = session = filesMode; busy = true; info.problem.clear(); info.state = files ? NET_IDLE : NET_JOIN; }
     const char* problem = join();
     memory(problem ? "no Wi-Fi" : "Wi-Fi connected");
-    if (!problem) problem = inst ? installNow(sdr) : check(sdr);
+    if (files) {
+      if (!problem) filesSession();
+      else { Lock l; if (!stop) { filesWanted = false; filesNow.problem = problem; filesNow.state = FILE_ERROR; } if (!wanted) session = false; problem = nullptr; }
+    } else if (!problem) problem = inst ? installNow(sdr) : check(sdr);
     if (problem) Serial.printf("[update] problem: %s\n", problem);
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
     Lock l;
     if (!wanted) { newSsid.clear(); newPassword.clear(); }                // a wrong password is not kept
     if (problem) { info.problem = problem; info.state = stop ? NET_IDLE : NET_ERROR; }
-    if (wanted) info.state = NET_JOIN;
+    if (wanted) { if (!filesMode) info.state = NET_JOIN; session = filesMode; xSemaphoreGive(wake); }      // the session may have eaten the signal
+    else session = false;
     busy = wanted;
   }
 }
@@ -194,7 +249,8 @@ void netBegin() {
   wake = xSemaphoreCreateBinary();
   Preferences p;
   if (p.begin("net", true)) { info.ssid = p.getString("ssid", "").c_str(); password = p.getString("pass", "").c_str(); p.end(); }
-  xTaskCreatePinnedToCore(netTask, "net", 10240, nullptr, 1, nullptr, 1);
+  if (p.begin("files", true)) { filesNow.url = p.getString("url", "").c_str(); filesNow.user = p.getString("user", "").c_str(); filesPass = p.getString("pass", "").c_str(); p.end(); }
+  xTaskCreatePinnedToCore(netTask, "net", 12288, nullptr, 1, nullptr, 1);
 }
 NetInfo netInfo() { Lock l; return info; }
 void netUse(const std::string& s, const std::string& p) { Lock l; newSsid = s; newPassword = p; }
@@ -204,6 +260,6 @@ void netForget() {
   Lock l;
   password.clear(); info.ssid.clear();
 }
-void netStart(bool i, bool sdr) { { Lock l; install = i; forSdr = sdr; busy = true; wanted = true; info.state = NET_JOIN; } xSemaphoreGive(wake); }
+void netStart(bool i, bool sdr) { { Lock l; install = i; forSdr = sdr; filesMode = false; busy = true; wanted = true; info.state = NET_JOIN; } xSemaphoreGive(wake); }
 void netStop() { Lock l; wanted = false; stop = true; if (!busy) info.state = NET_IDLE; }
 bool netBusy() { return busy; }

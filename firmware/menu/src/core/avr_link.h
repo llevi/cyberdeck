@@ -3,7 +3,7 @@
 #pragma once
 #include "avr_isp.h"
 
-struct AvrValues { bool led = false, button = false; int sum = 0; uint8_t osc[2] = {0}; };
+struct AvrValues { bool on = false, button = false, power = false; int sum = 0; uint8_t osc[2] = {0}; };
 
 inline bool avrAsk(IspWire& w, AvrValues& v) {
   uint8_t b[7] = {0}; bool ok = false; w.link(true); w.waitUs(200);
@@ -18,6 +18,6 @@ inline bool avrAsk(IspWire& w, AvrValues& v) {
   }
   w.link(false);
   uint8_t x = 0xFF; for (int i = 0; i < 6; i++) x ^= b[i];
-  if (!ok || b[0] != 0xA5 || b[1] > 3 || b[6] != x) return false;
-  v.led = b[1] & 1; v.button = b[1] & 2; v.sum = b[2] | b[3] << 8; v.osc[0] = b[4]; v.osc[1] = b[5]; return true;
+  if (!ok || b[0] != 0xA5 || b[1] > 7 || b[6] != x) return false;
+  v.on = b[1] & 1; v.button = b[1] & 2; v.power = b[1] & 4; v.sum = b[2] | b[3] << 8; v.osc[0] = b[4]; v.osc[1] = b[5]; return true;
 }

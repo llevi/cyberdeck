@@ -10,6 +10,7 @@
 #include "app_vpn.h"
 #include "app_sdr.h"
 #include "app_avr.h"
+#include "app_files.h"
 
 class KeyboardApp : public App {
  public:

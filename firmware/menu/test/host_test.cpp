@@ -1,3 +1,4 @@
+#include <map>
 #include <set>
 // Runs on a PC: checks menu, apps and storage, and writes pictures of the screens to out/.
 #include <Arduino.h>
@@ -48,6 +49,7 @@ struct MiniAvr {
       else if ((o & 0xFC00) == 0x1400) { C = r[d] < r[s]; Z = r[d] == r[s]; } else if ((o & 0xFC00) == 0x0400) { int v = r[d] - r[s] - C; C = v < 0; Z = Z && !(v & 255); }
       else if ((o & 0xFC00) == 0x0C00) { int v = r[d] + r[s]; r[d] = v; C = v > 255; Z = !r[d]; }
       else if ((o & 0xFC00) == 0x1C00) { int v = r[d] + r[s] + C; r[d] = v; C = v > 255; Z = !r[d]; }
+      else if ((o & 0xFC00) == 0x1000) { if (r[d] == r[s]) pc++; } else if ((o & 0xFE0F) == 0x9402) r[d] = r[d] << 4 | r[d] >> 4; else if ((o & 0xFE0F) == 0x9406) { C = r[d] & 1; r[d] >>= 1; Z = !r[d]; }
       else if ((o & 0xFC00) == 0x2C00) r[d] = r[s];
       else if ((o & 0xFC00) == 0x2400) { r[d] ^= r[s]; Z = !r[d]; }
       else if ((o & 0xFE0F) == 0x9400) { r[d] = ~r[d]; Z = !r[d]; C = true; }
@@ -121,6 +123,17 @@ struct FakeBoard : Board {
   void netCheck() override { checks++; ni.state = NET_JOIN; } void netInstall() override { installs++; ni.state = NET_INSTALL; }
   void netStop() override { stops++; ni.state = NET_IDLE; } void restart() override { restarts++; } int vpns = 0; std::string vpnBad; void startVpn() override { vpns++; } std::string vpnProblem() override { return vpnBad; }
   SdrInfo sd; int sdrChecks = 0, sdrInstalls = 0, sdrStarts = 0; std::string sdrBad; SdrInfo sdr() override { return sd; } void sdrCheck() override { sdrChecks++; ni.state = NET_JOIN; } void sdrInstall() override { sdrInstalls++; ni.state = NET_INSTALL; } std::string startSdr() override { sdrStarts++; return sdrBad; }
+  // a small server: "/a/" = folder, everything else = file
+  std::map<std::string, std::string> disk; FilesInfo fi; FileJob fj; DavList fl; std::string ft, fpass; int fileJobs = 0, fileStops = 0; bool online = false;
+  FilesInfo files() override { return fi; } void filesServer(const std::string& u, const std::string& n, const std::string& p) override { fi.url = u; fi.user = n; fpass = p; }
+  void filesStart(const FileJob& j) override { fj = j; fileJobs++; online = true; fi.state = FILE_JOIN; } void filesStop() override { fileStops++; online = false; fi.state = FILE_IDLE; fl = DavList(); ft.clear(); } void filesAck() override { fi.state = FILE_IDLE; }
+  void filesTake(DavList& l, std::string& t) override { l = fl; t = ft; fi.state = FILE_IDLE; }
+  void filesWork(const char* bad = nullptr) {
+    if (fi.state != FILE_JOIN) return; fl = DavList(); ft.clear(); fi.state = FILE_DONE;
+    if (bad) { fi.state = FILE_ERROR; fi.problem = bad; return; }
+    if (fj.op == FileJob::GET) ft = disk[fj.path]; else if (fj.op == FileJob::PUT) { if (!fj.force && disk.count(fj.path)) fi.state = FILE_EXISTS; else disk[fj.path] = fj.text; }
+    else for (auto& f : disk) if (f.first.size() > fj.path.size() && !f.first.compare(0, fj.path.size(), fj.path)) { std::string r = f.first.substr(fj.path.size()); size_t p = r.find('/'); if (p != std::string::npos && p + 1 != r.size()) continue; DavEntry e; e.dir = p != std::string::npos; e.name = r.substr(0, p); e.size = f.second.size(); fl.items.push_back(e); }
+  }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
   bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
@@ -156,7 +169,7 @@ struct BigScreen : Screen {
 };
 
 static u8g2_t g; static uint32_t now = 1000;
-static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn; static SdrApp sdrApp; static AvrApp avrApp;
+static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn; static SdrApp sdrApp; static AvrApp avrApp; static FilesApp filesApp;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
 static void shot(const char* name, bool both = true) {
   if (both) { d->draw(big, now); CHECK(big.bad == 0); }
@@ -168,8 +181,8 @@ static void shot(const char* name, bool both = true) {
 }
 static void press(uint8_t code, char ch = 0, bool rep = false, bool ctrl = false) { Key k; k.code = code; k.ch = ch; k.repeat = rep; k.ctrl = ctrl; d->key(k, now); now += 20; d->tick(now); }
 static void type(const char* t) { for (; *t; t++) *t == '\n' ? press(KEY_ENTER) : press(4, *t); }
-static void menuOpen(char c) { d->toMenu(); if (strchr("670", c)) { press(0x1E, '8'); CHECK(d->inSettings && !d->current()); press(0x1E, c == '7' ? '1' : c == '6' ? '2' : '3'); } else press(0x1E, c == '8' ? '6' : c == '9' ? '7' : c); }      // 6 keyboard, 7 update, 0 ATtiny: in Settings now
-static void avrOpen(AvrApp::Job j);
+static void menuOpen(char c) { d->toMenu(); if (strchr("670", c)) { press(0x1E, '9'); CHECK(d->inSettings && !d->current()); press(0x1E, c == '7' ? '1' : c == '6' ? '2' : '3'); } else press(0x1E, c == '8' ? '6' : c == '9' ? '7' : c == 'f' ? '8' : c); }      // 6 keyboard, 7 update, 0 ATtiny: in Settings now
+static void avrOpen(AvrApp::Job j); static void filesTest();
 static WifiNet net(const char* name, int rssi, int ch, const char* lock, uint8_t id) { WifiNet w; w.name = name; w.rssi = rssi; w.channel = ch; w.lock = lock; w.id[5] = id; return w; }
 
 static void storageTest() {
@@ -291,7 +304,7 @@ static void oneButtonTest() {                                             // the
   C(); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hopping); shot("75-prg-sniffer"); L(); C(); D(); CHECK(lora.page == LoraApp::SPECTRUM); for (int i = 0; i < 20; i++) d->tick(now += 12); C(); for (int i = 0; i < 20; i++) d->tick(now += 12); D(); CHECK(lora.page == LoraApp::SNIFFER && lora.hunting); L(); CHECK(lora.page == LoraApp::SPECTRUM); L(); C(); D(); CHECK(lora.page == LoraApp::WATCH); shot("86-prg-watch");
   now += 130000; d->tick(now); L(); CHECK(lora.page == LoraApp::WATCH); L(); CHECK(lora.page == LoraApp::HOME && !lora.watching); L(); CHECK(!d->current() && !b.radio);
   LittleFS.files["/n/00099.txt"] = "Line one\nLine two\nLine three"; while (d->menu.sel != 0) C(); D(); C(); D(); CHECK(notes.editing && notes.id == 99); std::string was = notes.text; for (int i = 0; i < 9; i++) { C(); D(); } CHECK(notes.text == was && !notes.dirty); L(); CHECK(!notes.editing && d->current() == &notes); L(); CHECK(!d->current());
-  while (d->menu.sel != 7) C(); b.ni = NetInfo(); b.ni.ssid = "Home"; int installs = b.installs; D(); CHECK(d->inSettings); D(); D(); CHECK(upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; D(); CHECK(b.installs == installs + 1); L(); L(); b.ni = NetInfo(); CHECK(!d->current());
+  while (d->menu.sel != 8) C(); b.ni = NetInfo(); b.ni.ssid = "Home"; int installs = b.installs; D(); CHECK(d->inSettings); D(); D(); CHECK(upd.page == UpdateApp::WORK); b.ni.state = NET_FOUND; D(); CHECK(b.installs == installs + 1); L(); L(); b.ni = NetInfo(); CHECK(!d->current());
   b.kb.link = LINK_READY; d->tick(now);
 }
 static void updateTest() {
@@ -377,27 +390,38 @@ static void voltTest() {
 }
 static void tinyButtonTest() {
   FakeTiny& t = b.tiny; t = FakeTiny(); b.kb.link = LINK_READY; b.saveNumber("avrosc", 0); t.vcc = 3.35; t.ref = 1.07; MiniAvr& m = t.live;
-  auto led = [&] { return !!(m.io[0x18] & 16) && (m.io[0x17] & 16); }; auto push = [&](int ms) { for (int i = 0; i < 6; i++) { m.outside(3, i & 1); t.pass(1.5); } m.outside(3, false); t.pass(ms); }; auto let = [&](int ms) { for (int i = 0; i < 6; i++) { m.outside(3, !(i & 1)); t.pass(1.5); } m.outside(3, true); t.pass(ms); };      // with bounces
+  auto leg = [&] { return !!(m.io[0x18] & 16); }; auto driven = [&] { return !!(m.io[0x17] & 16); }; auto led = [&] { return driven() && leg(); }; auto power = [&] { return driven() && !leg(); };       // PNP: low = on
+  auto bounce = [&](bool to) { int e = random() % 7 * 2; for (int i = 0; i < e; i++) { m.outside(3, i & 1 ? !to : to); t.pass((random() % 300) / 100.0); } m.outside(3, to); };
+  auto push = [&](int ms) { bounce(false); t.pass(ms); }; auto let = [&](int ms) { bounce(true); t.pass(ms); };
   auto wait = [&](int ms) { for (int i = 0; i < ms; i += 20) { now += 20; t.pass(20); d->tick(now); d->draw(*s, now); } };
+  auto glitches = [&](int ms, bool rest) { for (int i = 0; i < ms; i += 50) { m.outside(3, !rest); t.pass(1 + random() % 40); m.outside(3, rest); t.pass(9); } };           // noise, up to 40 ms long
   avrOpen(AvrApp::WATCH); CHECK(avrApp.page == AvrApp::LIVE); wait(100); CHECK(!avrApp.sum); shot("d0-avr-no-answer"); press(KEY_ENTER); CHECK(avrApp.page == AvrApp::LIVE); press(KEY_ESC);
   avrOpen(AvrApp::BUTTON); CHECK(avrApp.page == AvrApp::ASK); shot("d1-avr-ask"); press(KEY_ENTER); avrRun(); CHECK(avrApp.page == AvrApp::LIVE && t.erases == 1 && !t.held && t.fuseWrites == 0 && t.alive);
-  wait(1500); CHECK(avrApp.sum && !avrApp.led && !avrApp.down && !avrApp.calibrated && m.adcKhz == 125 && !m.bad); shot("d2-avr-live");
-  push(200); CHECK(led()); wait(800); CHECK(avrApp.led && avrApp.down); shot("d3-avr-live-on"); let(300); CHECK(led()); wait(800); CHECK(avrApp.led && !avrApp.down);
+  wait(1500); CHECK(avrApp.sum && !avrApp.on && !avrApp.power && !avrApp.down && !avrApp.calibrated && m.adcKhz == 125 && !m.bad); shot("d2-avr-live");
+  push(200); CHECK(led()); wait(800); CHECK(avrApp.on && avrApp.down); shot("d3-avr-live-on"); let(300); CHECK(led()); wait(800); CHECK(avrApp.on && !avrApp.down);
   press(KEY_ENTER); CHECK(avrApp.page == AvrApp::SET); press(4, '3'); press(4, '3'); press(4, '5'); press(KEY_ENTER); CHECK(avrApp.page == AvrApp::LIVE && avrApp.calibrated && abs(avrApp.volts() - 3350) <= 1); shot("d4-avr-live-ok");
-  t.vcc = 2.9; wait(900); CHECK(avrApp.calibrated && abs(avrApp.volts() - 2900) < 20 && avrApp.led); t.vcc = 3.35;                                    // it is a new value, and the LED did not change
+  t.vcc = 2.9; wait(900); CHECK(avrApp.calibrated && abs(avrApp.volts() - 2900) < 20 && avrApp.on); t.vcc = 3.35;                                     // it is a new value, and the LED did not change
   press(KEY_ESC); CHECK(!t.linked && t.links == t.unlinks);
-  // the chip alone: short presses, glitches, 5 seconds, and sleep
-  push(60); CHECK(!led()); let(100); push(60); CHECK(led()); let(100); m.outside(3, false); t.pass(4); m.outside(3, true); t.pass(100); CHECK(led());
-  push(4800); CHECK(!led()); let(200); push(100); CHECK(led()); let(100); CHECK(led()); push(100); let(100); CHECK(!led());                                    // on: pressing switches it off at once
-  push(4800); CHECK(led()); t.pass(400); CHECK(!led()); t.pass(20000); CHECK(!led()); let(500); CHECK(!led());                                          // off: on, and after 5 s off again; letting go changes nothing
-  push(100); let(100); CHECK(led()); double was = m.awake; CHECK(m.asleep); t.pass(60000); CHECK(m.awake == was && m.asleep && led() && !m.bad);              // a minute asleep, the LED stays on
+  // LED version: every press changes it, noise does not
+  push(80); CHECK(!led()); let(400); push(80); CHECK(led()); let(400); glitches(3000, true); CHECK(led()); t.pass(400); push(500); CHECK(!led()); glitches(2000, false); let(500); CHECK(!led()); push(80); let(400); CHECK(led());
+  push(4800); CHECK(!led()); t.pass(600); let(400); CHECK(!led()); push(4800); CHECK(led()); t.pass(400); CHECK(!led()); t.pass(20000); let(500); CHECK(!led());
+  push(80); m.outside(3, true); t.pass(80); CHECK(led()); m.outside(3, false); t.pass(90); m.outside(3, true); t.pass(100); CHECK(led()); t.pass(400); push(100); CHECK(!led()); let(400); push(100); let(400); CHECK(led());        // the second press came too soon
+  double was = m.awake; CHECK(m.asleep); t.pass(60000); CHECK(m.awake == was && m.asleep && led() && !m.bad);                                          // a minute asleep, the LED stays on
   // the deck disappears in the middle, or holds the wire low for ever: the button still works, and the next question too
-  t.link(true); t.sckLow(true); t.pass(40); for (int i = 0; i < 9; i++) { t.sckLow(false); t.pass(.3); t.sckLow(true); t.pass(.3); } t.pass(1500); CHECK(t.miso() && m.asleep); push(100); let(100); CHECK(!led()); t.sckLow(false); t.pass(5); t.link(false); AvrValues v; CHECK(avrAsk(t, v) && !v.led && v.osc[0] == 0x5A && v.osc[1] == 0x61);
-  m.outside(2, false); t.pass(.05); m.outside(2, true); t.pass(400); CHECK(m.asleep && avrAsk(t, v)); CHECK(m.low > 0x240);
-  for (int i = 0; i < 300; i++) { bool on = led(); if (random() & 1) { push(40 + random() % 100); let(random() % 90 + 40); on = !on; } CHECK(led() == on); t.pass((random() % 1000) / 37.0); CHECK(avrAsk(t, v) && v.led == on && !m.bad); }
+  t.link(true); t.sckLow(true); t.pass(40); for (int i = 0; i < 9; i++) { t.sckLow(false); t.pass(.3); t.sckLow(true); t.pass(.3); } t.pass(1500); CHECK(t.miso() && m.asleep); push(100); let(100); CHECK(!led()); t.sckLow(false); t.pass(5); t.link(false); AvrValues v; CHECK(avrAsk(t, v) && !v.on && v.osc[0] == 0x5A && v.osc[1] == 0x61);
+  int c0 = m.conv; t.pass(300); was = m.awake; m.outside(2, false); t.pass(.3); m.outside(2, true); t.pass(400); CHECK(m.asleep && m.awake - was < 3 && c0 >= 0 && avrAsk(t, v)); CHECK(m.low > 0x240);          // noise on leg 7 is no question
+  for (int i = 0; i < 300; i++) { bool on = led(); if (random() & 1) { push(70 + random() % 100); let(random() % 90 + 350); on = !on; } CHECK(led() == on); t.pass((random() % 1000) / 37.0); CHECK(avrAsk(t, v) && v.on == on && !m.bad); }
   // the wire breaks: no old number on the screen
   avrOpen(AvrApp::WATCH); wait(900); CHECK(avrApp.sum); t.cut = true; wait(900); CHECK(!avrApp.sum); t.cut = false; wait(900); CHECK(avrApp.sum && avrApp.calibrated); d->toMenu();
-  for (uint8_t f : {0xE2, 0xE1}) { t.low_ = f; avrOpen(AvrApp::BUTTON); press(KEY_ENTER); avrRun(); wait(1500); CHECK(avrApp.sum && avrApp.calibrated && abs(avrApp.volts() - 3350) < 20 && !m.bad); push(100); CHECK(led()); let(100); push(5300); let(100); CHECK(!led()); d->toMenu(); }     // faster clocks
+  // power version, for a transistor in the plus wire: leg 3 low = on
+  avrOpen(AvrApp::POWER); shot("d5-avr-ask-power"); press(KEY_ENTER); avrRun(); wait(1500); CHECK(avrApp.sum && avrApp.power && !avrApp.on && driven() && leg() && !power()); shot("d6-avr-power-off"); push(100); let(100); wait(800); CHECK(power() && avrApp.on); shot("d7-avr-power-on"); d->toMenu();
+  push(800); let(400); CHECK(power()); glitches(5000, true); CHECK(power()); t.pass(400); for (int i = 0; i < 20; i++) { push(70 + random() % 700); let(70 + random() % 400); CHECK(power()); }      // short presses and noise never cut the power
+  t.pass(400); push(950); CHECK(power()); t.pass(150); CHECK(!power()); t.pass(10000); CHECK(!power()); let(500); CHECK(!power());                       // 1 second: off, and it stays off
+  glitches(3000, true); CHECK(!power()); t.pass(400); push(100); CHECK(power()); t.pass(4700); CHECK(power()); t.pass(400); CHECK(!power()); let(500); CHECK(!power()); // switched on and held on: off after 5 seconds
+  push(100); let(400); CHECK(power()); m.outside(3, false); for (int i = 0; i < 12; i++) { t.pass(90); m.outside(3, true); t.pass(5); m.outside(3, false); } CHECK(!power()); let(500);                 // a bad contact during the long press does not matter
+  // every start: never a short "on" at leg 3, off, and a held button does nothing until it is released
+  for (int i = 0; i < 40; i++) { bool heldDown = i & 1; t.t0 = 0; t.live = MiniAvr(); if (heldDown) m.outside(3, false); for (int k = 0; k < 400; k++) { t.pass(k < 200 ? .01 : 5); CHECK(!power()); } if (heldDown) { t.pass(6000); CHECK(!power()); } let(400); CHECK(!power() && m.asleep); push(100); let(400); CHECK(power() && m.asleep && !m.bad); }
+  for (uint8_t f : {0xE2, 0xE1}) for (AvrApp::Job j : {AvrApp::BUTTON, AvrApp::POWER}) { t.low_ = f; avrOpen(j); press(KEY_ENTER); avrRun(); wait(1500); auto on = [&] { return j == AvrApp::POWER ? power() : led(); }; CHECK(avrApp.sum && avrApp.calibrated && abs(avrApp.volts() - 3350) < 20 && !m.bad && !on()); push(100); CHECK(on()); let(400); CHECK(on()); push(5300); let(400); CHECK(!on() && !m.bad); d->toMenu(); }     // faster clocks
 }
 static void sdrTest() {
   b.kb.link = LINK_READY; b.ni = NetInfo(); b.sd = SdrInfo(); menuOpen('9'); CHECK(d->current() == &sdrApp); shot("a0-sdr-old-layout"); press(KEY_ENTER); CHECK(sdrApp.page == SdrApp::HOME); press(KEY_ESC); CHECK(!d->current());
@@ -443,17 +467,49 @@ static void chatTest() {
   c.add(Chat::NOTE, relayProblem(429)); in = std::string(500, 'w'); pic("9h-chat-limit");
   for (int i = 0; i < 40; i++) c.add(Chat::AI, std::string(i * 131, 'y')); size_t sum = 0; for (auto& m : c.msgs) sum += m.text.size(); CHECK(c.msgs.size() <= 12 && sum <= 6000); pic("9i-chat-full"); c.add(Chat::AI, ""); CHECK(c.msgs.back().text == "(empty)");
 }
+static void filesTest() {
+  LittleFS.mountable = true; storageBegin(); for (auto& x : b.notes()) b.deleteNote(x.id); b.kb.link = LINK_READY; b.ni = NetInfo(); int id = 0; CHECK(b.saveNote(id, "Shopping: milk?\nbread"));
+  auto done = [&](const char* bad = nullptr) { b.filesWork(bad); d->tick(now); }; auto find = [&](const char* n) { press(KEY_HOME); for (size_t i = 0; i < filesApp.files.items.size(); i++) if (filesApp.files.items[i].name == n) { for (size_t j = 0; j <= i; j++) press(KEY_DOWN); return true; } return false; };
+  b.disk = {{"/Zebra.txt", "z"}, {"/\xC3\xA1rak.txt", "\xEF\xBB\xBF" "T\xC3\xB6rt\xC3\xA9nelem\r\n\tk\xC3\xA9t sor\r\nv\xC3\xA9ge"}, {"/big.bin", std::string(16001, 'x')}, {"/pic.png", std::string(900, '\0')}, {"/docs/", ""}, {"/docs/inner/", ""}, {"/docs/inner/deep.txt", "deep"}, {"/docs/long.txt", ""}, {"/Books/", ""}, {"/empty.txt", ""}};
+  for (int i = 1; i < 200; i++) b.disk["/docs/long.txt"] += "Line " + std::to_string(i) + " of a long text\n";
+  menuOpen('f'); CHECK(d->current() == &filesApp && !b.fileJobs); shot("e00-files"); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::MESSAGE && !b.fileJobs); shot("e00b-no-wifi"); press(KEY_ENTER); b.ni.ssid = "Home";
+  // set up
+  press(KEY_ENTER); CHECK(filesApp.page == FilesApp::SETUP && filesApp.in[0] == "https://"); press(KEY_ENTER); CHECK(filesApp.field == 0); shot("e01-setup-bad"); type("box.example.com/deck\n"); CHECK(filesApp.field == 1); type("u\n"); shot("e01b-password-https"); press(KEY_ESC); CHECK(b.fi.url.empty()); press(KEY_ENTER); for (int i = 0; i < 8; i++) press(KEY_BACK);
+  type("http://192.168.1.20:8080/dav/notes"); shot("e02-setup"); press(KEY_ENTER); CHECK(filesApp.field == 1); type("deck\n"); CHECK(filesApp.field == 2 && b.fi.url.empty()); type("se cret"); shot("e03-password"); press(KEY_ENTER);
+  CHECK(filesApp.page == FilesApp::HOME && b.fi.url == "http://192.168.1.20:8080/dav/notes" && b.fi.user == "deck" && b.fpass == "se cret" && filesApp.in[2].empty()); b.fi.freeK = 91; b.fi.lowK = 58; shot("e04-files-ready");
+  press(KEY_DOWN); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::SETUP && filesApp.in[2].empty() && filesApp.in[1] == "deck"); type("x"); press(KEY_ESC); CHECK(filesApp.page == FilesApp::HOME && b.fi.url.back() == 's'); press(KEY_HOME);
+  // look around
+  press(KEY_ENTER); CHECK(filesApp.page == FilesApp::WAIT && b.online); shot("e05-join"); done("wrong user or password"); CHECK(filesApp.page == FilesApp::MESSAGE && !b.online); shot("e06-error"); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::HOME);
+  press(KEY_ENTER); done(); CHECK(filesApp.page == FilesApp::FOLDER && filesApp.files.items.size() == 7); shot("e07-root"); { const char* want[] = {"Books", "docs", "\xC3\xA1rak.txt", "big.bin", "empty.txt", "pic.png", "Zebra.txt"}; for (int i = 0; i < 7; i++) CHECK(filesApp.files.items[i].name == want[i]); }
+  CHECK(find("docs")); press(KEY_ENTER); CHECK(b.fj.path == "/docs/"); press(KEY_ESC); CHECK(filesApp.page == FilesApp::FOLDER && filesApp.dir == "/" && filesApp.files.items.size() == 7); press(KEY_ENTER); done("no answer"); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::FOLDER && filesApp.dir == "/");
+  press(KEY_ENTER); done(); CHECK(filesApp.dir == "/docs/" && filesApp.list.sel == 0); shot("e08-docs"); CHECK(find("inner")); press(KEY_RIGHT); done(); CHECK(filesApp.dir == "/docs/inner/"); press(KEY_ESC); done(); CHECK(filesApp.dir == "/docs/" && filesApp.list.sel == 1);
+  // read
+  CHECK(find("long.txt")); press(KEY_ENTER); done(); CHECK(filesApp.page == FilesApp::VIEW); shot("e09-view", false); press(KEY_DOWN); CHECK(filesApp.top == 1); press(KEY_SPACE); CHECK(filesApp.top == 5); press(KEY_END); int last = filesApp.top; press(KEY_DOWN); CHECK(filesApp.top == last && last > 190); shot("e10-view-end", false); d->button(Button::CLICK, now); CHECK(filesApp.top == 0); d->button(Button::CLICK, now); CHECK(filesApp.top == 4);
+  press(KEY_ENTER); CHECK(filesApp.page == FilesApp::KEEP); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::MESSAGE && b.notes().size() == 1); shot("e11-too-long"); press(KEY_ENTER); press(KEY_ESC); CHECK(filesApp.page == FilesApp::FOLDER && filesApp.text.empty()); press(KEY_ESC); done(); CHECK(filesApp.dir == "/" && filesApp.list.sel == 2);
+  CHECK(find("\xC3\xA1rak.txt")); press(KEY_ENTER); done(); CHECK(filesApp.text == "Tortenelem\n  ket sor\nvege"); shot("e12-accents"); press(KEY_ENTER); shot("e13-keep"); press(KEY_ENTER); CHECK(b.notes().size() == 2); shot("e14-kept"); { std::string t; b.loadNote(b.notes()[0].id, t); std::string u; b.loadNote(b.notes()[1].id, u); CHECK(t == filesApp.text || u == filesApp.text); } press(KEY_ENTER); press(KEY_ESC); CHECK(b.disk["/\xC3\xA1rak.txt"].size() > 30);
+  int jobs = b.fileJobs; CHECK(find("big.bin")); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::MESSAGE && b.fileJobs == jobs); shot("e15-too-big"); press(KEY_ENTER); CHECK(find("pic.png")); press(KEY_ENTER); done(); CHECK(filesApp.page == FilesApp::MESSAGE); shot("e16-not-text"); press(KEY_ENTER); CHECK(find("empty.txt")); press(KEY_ENTER); done(); CHECK(filesApp.page == FilesApp::VIEW); shot("e17-empty"); press(KEY_ESC);
+  // send
+  press(KEY_HOME); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::PICK); shot("e18-pick"); { int at = -1; for (size_t i = 0; i < filesApp.notes.size(); i++) if (filesApp.notes[i].id == id) at = i; for (int i = 0; i < at; i++) press(KEY_DOWN); } press(KEY_ENTER); CHECK(filesApp.page == FilesApp::NAME && filesApp.file == "Shopping_ milk_.txt"); shot("e19-name");
+  for (int i = 0; i < 40; i++) press(KEY_BACK); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::NAME); type("../Zebra.txt"); CHECK(filesApp.file == "..Zebra.txt"); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::NAME); for (int i = 0; i < 40; i++) press(KEY_BACK); type("Zebra.txt"); press(KEY_ENTER); CHECK(filesApp.page == FilesApp::WAIT && !b.fj.force); shot("e20-sending"); done(); CHECK(filesApp.page == FilesApp::REPLACE && b.disk["/Zebra.txt"] == "z"); shot("e21-replace");
+  press(KEY_ESC); CHECK(filesApp.page == FilesApp::NAME); press(KEY_BACK); type("t2"); press(KEY_ENTER); done(); CHECK(b.disk["/Zebra.txt"] == "z" && b.disk["/Zebra.txt2"].empty() == false); done(); CHECK(filesApp.page == FilesApp::MESSAGE); shot("e22-sent"); press(KEY_ENTER); CHECK(filesApp.files.items[filesApp.list.sel - 1].name == "Zebra.txt2");
+  press(KEY_HOME); press(KEY_ENTER); press(KEY_ENTER); for (int i = 0; i < 40; i++) press(KEY_BACK); type("Zebra.txt\n"); done(); press(KEY_ENTER); CHECK(b.fj.force); done(); done(); CHECK(b.disk["/Zebra.txt"] != "z"); press(KEY_ENTER);
+  press(KEY_ESC); CHECK(filesApp.page == FilesApp::HOME && !b.online); press(KEY_ENTER); done(); d->toMenu(); CHECK(!b.online && filesApp.files.items.empty());
+  // only the PRG button
+  b.kb.link = LINK_SEARCH; menuOpen('f'); d->button(Button::DOUBLE, now); done(); CHECK(filesApp.page == FilesApp::FOLDER); d->button(Button::CLICK, now); d->button(Button::CLICK, now); d->button(Button::DOUBLE, now); done(); CHECK(filesApp.dir == "/docs/"); d->button(Button::LONG, now); done(); CHECK(filesApp.dir == "/"); d->button(Button::LONG, now); CHECK(filesApp.page == FilesApp::HOME); d->toMenu(); b.kb.link = LINK_READY;
+  for (auto& x : b.notes()) b.deleteNote(x.id);
+}
+
 int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
   storageTest(); wrapTest(); updateTest(); buttonTest(); loraCoreTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&vpn, (App*)&sdrApp}) d->add(a); for (App* a : {(App*)&upd, (App*)&kbApp, (App*)&avrApp}) d->add(a, true);
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&vpn, (App*)&sdrApp, (App*)&filesApp}) d->add(a); for (App* a : {(App*)&upd, (App*)&kbApp, (App*)&avrApp}) d->add(a, true);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
   b.kb.link = LINK_READY; b.kb.name = "Mini Keyboard"; b.kb.battery = 85; d->tick(now); CHECK(!d->current()); shot("03-menu");
   // menu keys
-  press(KEY_UP); CHECK(d->menu.sel == 7); shot("03b-menu-end"); press(KEY_ENTER); CHECK(d->inSettings && !d->current()); shot("03c-settings"); press(KEY_ESC); CHECK(!d->inSettings && d->menu.sel == 7); d->button(Button::DOUBLE, now); d->button(Button::CLICK, now); d->button(Button::DOUBLE, now); CHECK(d->current() == &kbApp); d->button(Button::LONG, now); CHECK(!d->current() && d->inSettings); d->button(Button::LONG, now); CHECK(!d->inSettings); press(KEY_DOWN); CHECK(d->menu.sel == 0);
+  press(KEY_UP); CHECK(d->menu.sel == 8); shot("03b-menu-end"); press(KEY_ENTER); CHECK(d->inSettings && !d->current()); shot("03c-settings"); press(KEY_ESC); CHECK(!d->inSettings && d->menu.sel == 8); d->button(Button::DOUBLE, now); d->button(Button::CLICK, now); d->button(Button::DOUBLE, now); CHECK(d->current() == &kbApp); d->button(Button::LONG, now); CHECK(!d->current() && d->inSettings); d->button(Button::LONG, now); CHECK(!d->inSettings); press(KEY_DOWN); CHECK(d->menu.sel == 0);
   press(KEY_ENTER); CHECK(d->current() == &notes); shot("04-no-notes"); press(KEY_ESC); CHECK(!d->current());
   d->button(Button::CLICK, now); CHECK(d->menu.sel == 1); d->button(Button::DOUBLE, now); CHECK(d->current() == &wifi && b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && !b.wifiOn); d->button(Button::LONG, now); CHECK(!d->current() && d->menu.sel == 1);
   d->pointer(0, 50, 0, 0, now); CHECK(d->menu.sel == 2); d->pointer(0, 0, 0, 1, now); CHECK(d->current() == &bt && b.btOn);
@@ -511,6 +567,7 @@ int main() {
   updateAppTest(); loraAppTest(); oneButtonTest();
   // storage error page
   LittleFS.mountable = false; memcpy(flashStart + 8, "littlefs", 8); storageBegin(); menuOpen('1'); shot("27-storage-error"); press(KEY_ENTER); press(0x11, 'n'); type("abc"); CHECK(!notes.editing);
+  filesTest();
   // random keys everywhere
   LittleFS.mountable = true; storageBegin(); srand(9); b.nets = {net("A", -50, 1, "open", 1), net("B", -60, 2, "WPA2", 2)}; b.devs = {x};
   uint8_t some[] = {KEY_ENTER, KEY_ESC, KEY_BACK, KEY_TAB, KEY_SPACE, KEY_HOME, KEY_PGUP, KEY_DEL, KEY_END, KEY_PGDN, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP};
@@ -518,7 +575,7 @@ int main() {
     int r = rand() % 20;
     if (r < 13) press(some[rand() % 14], 0, rand() % 4 == 0); else if (r < 17) press(4, 32 + rand() % 95); else if (r == 17) d->pointer(rand() % 200 - 100, rand() % 200 - 100, rand() % 3 - 1, rand() % 4, now); else if (r == 18) d->button((Button::Event)(rand() % 4), now); else { b.kb.link = (Link)(rand() % 5); b.ni.state = (NetState)(rand() % 8); b.ni.percent = rand() % 101; b.ni.ssid = rand() % 2 ? "Home" : ""; }
     if (rand() % 8 == 0) b.fresh = true;
-    if (rand() % 9 == 0) { std::string x(rand() % 80, 0); for (auto& ch : x) ch = rand(); b.air.push_back({x, -rand() % 130, 1, rand() % 5 > 0}); } b.sentData.clear(); b.falseHits = 1; if (rand() % 6 == 0) b.busyTimes = rand() % 3;
+    if (rand() % 9 == 0) { std::string x(rand() % 80, 0); for (auto& ch : x) ch = rand(); b.air.push_back({x, -rand() % 130, 1, rand() % 5 > 0}); } b.sentData.clear(); b.falseHits = 1; if (rand() % 3 == 0) b.filesWork(rand() % 9 ? nullptr : "no answer"); if (rand() % 6 == 0) b.busyTimes = rand() % 3;
     now += rand() % 300; d->tick(now); if (i % 2) d->draw(big, now); else d->draw(*s, now);
   }
   CHECK(big.bad == 0);
