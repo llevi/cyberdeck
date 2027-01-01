@@ -12,10 +12,12 @@
 #include <nvs.h>
 #include <qrcode.h>
 #include "ble.h"
+#include "lock.h"
 #include "oled_screen.h"
 #include "core/button.h"
 #include "core/chat.h"
 #include "core/deck.h"
+#include "core/app_vpn.h"
 #include "core/vpn_view.h"
 
 // The Bluetooth memory must stay reserved (Arduino asks this before setup).
@@ -170,7 +172,7 @@ static void command(const std::string& s) {
   else if (s == "relay") say(relay.empty() ? "no relay" : relay);
   else if (s.rfind("relay ", 0) == 0) { std::string r = s == "relay off" ? "" : relayAddress(s.substr(6)); if (r.empty() && s != "relay off") say("bad address"); else if (!saveSetting("relay", r)) say("not saved"); else { relay = r; say(r.empty() ? "relay off" : "relay saved"); } }
   else if (s == "token") say(token.empty() ? "no token" : "token is set");
-  else if (s.rfind("token ", 0) == 0) { std::string k = s == "token off" ? "" : s.substr(6); if (k.size() > 128 || k.find(' ') != std::string::npos) say("bad token"); else if (!saveSetting("token", k)) say("not saved"); else { token = k; say(k.empty() ? "token deleted" : "token saved"); } }
+  else if (s.rfind("token ", 0) == 0) { std::string k = s == "token off" ? "" : s.substr(6); if (k.size() > 128 || k.find(' ') != std::string::npos) say("bad token"); else if (!secretSave("vpn", "token", k)) say("not saved"); else { token = k; say(k.empty() ? "token deleted" : "token saved"); } }
   else if (s == "menu") toMenu();
   else if (!s.empty()) say("get routes relay token");
 }
@@ -190,17 +192,20 @@ static void keepQr(esp_qrcode_handle_t q) {
   for (int i = 0; i < n * n; i++) view->qr[i] = esp_qrcode_get_module(q, i % n, i / n);
 }
 
-void vpnRun(OledScreen& screen) {
+void vpnRun(OledScreen& screen, Board& board) {
   running = RUNNING; lock = xSemaphoreCreateMutex(); mark("start");
   esp_log_level_set("*", ESP_LOG_INFO); esp_log_level_set("NimBLE", ESP_LOG_WARN);
   bool known = wifiBegin(); mark("wifi on");
   bleBegin(); mark("bluetooth on");
-  relay = setting("relay"); token = setting("token"); chat.msgs.reserve(Chat::MAX_MSGS + 1); bool talk = false, first = true; int told = 0; Repeater repeater;
+  relay = setting("relay"); token = secretLoad("vpn", "token"); chat.msgs.reserve(Chat::MAX_MSGS + 1); bool talk = false, first = true; int told = 0; Repeater repeater;
   VpnView v; view = &v; Button button; Mem last = memory();
   static char url[MICROLINK_AUTH_URL_MAX]; std::string shown, serial; bool caps = false, wasOnline = false, wasUp = false;
   uint32_t drawn = 0, noted = 0, retry = millis(), joined = 0;
   auto back = [&] { if (!v.input.empty()) v.input.clear(); else if (talk) talk = false; else toMenu(); };
+  // With a passphrase: nothing of Tailscale starts before it is right.
+  static LockApp gate; static VpnApp title; bool closed = lockInfo().on; if (closed) { gate.ask(&title); gate.begin(board, millis()); }
   auto press = [&](const Key& k) {
+    if (closed) { if (!gate.key(board, k, millis()) && (k.code == KEY_ESC || k.code == KEY_BACK)) toMenu(); return; }
     if (k.code == KEY_ESC) back(); else if (k.code == KEY_TAB) talk = !talk; else if (talk && chat.key(k.code)) return;
     else typed(k.code == KEY_ENTER || k.code == 0x58 ? '\n' : k.code == KEY_BACK ? 8 : k.ch, v.input, talk);
   };
@@ -209,25 +214,26 @@ void vpnRun(OledScreen& screen) {
     while (Serial.available()) typed(Serial.read(), serial);
     for (int n = 0; n < 40 && bleNext(ev); n++, ev = HidEvents()) {
      for (int i = 0; i < ev.nMedia; i++) if (ev.media[i] == 0xC0224 || ev.media[i] == 0xC0223) toMenu();      // "Back" and "Home" keys
-     static bool rightWas = false; bool right = ev.pointer && ev.buttons & 2; if (right && !rightWas) back(); if (ev.pointer) rightWas = right;      // right touchpad button = Esc
+     static bool rightWas = false; bool right = ev.pointer && ev.buttons & 2; if (right && !rightWas) { if (closed) toMenu(); back(); } if (ev.pointer) rightWas = right;      // right touchpad button = Esc
      if (ev.pointer && ev.wheel && talk) chat.scroll(-ev.wheel);
      for (int i = 0; i < ev.nKeys; i++) {
       Key k; k.code = ev.keys[i]; if (k.code == 0x39) { caps = !caps; continue; }
-      k.ch = hidChar(k.code, ev.mods & 0x22, caps); press(k); repeater.press(k, now);
+      k.ch = hidChar(k.code, ev.mods & 0x22, caps); if (closed) { k.ctrl = ev.mods & 0x9D; if (k.ch < 32) k.ch = 0; } press(k); repeater.press(k, now);
      }
     }
     if (repeater.on) repeater.check(bleHeld(repeater.key.code));
     if (repeater.due(now) && repeater.key.code != KEY_ESC && repeater.key.code != KEY_ENTER && repeater.key.code != KEY_TAB) press(repeater.key);
     Button::Event e = button.update(digitalRead(0) == LOW, now);
     if (e == Button::LONG) toMenu();
-    if (e == Button::CLICK) { if (v.qrSize) v.showQr = !v.showQr; else talk = !talk; }
+    if (closed) { gate.tick(board, now); if (gate.passed) { closed = false; gate.end(board); token = secretLoad("vpn", "token"); mark("unlocked"); } }
+    if (e == Button::CLICK && !closed) { if (v.qrSize) v.showQr = !v.showQr; else talk = !talk; }
     if (asked && asked->done) { mark("chat answer"); chat.thinking = false; chat.add(asked->ok ? Chat::AI : Chat::NOTE, asked->answer); if (!asked->ok && v.input.empty()) v.input = asked->text; delete asked; asked = nullptr; }
 
     if (wifiUp && !wasUp) { mark("wifi joined"); joined = now; } wasUp = wifiUp;
     if (wifiUp) retry = now; else if (known && wifiReason && now - retry > 8000) { retry = now; esp_wifi_connect(); }
     v.kb = bleKeyboard();
     // The keyboard first: connecting it needs memory for a moment.
-    if (wifiUp && !ml && now - joined > 2000 && (v.kb.link == LINK_READY || now - joined > 15000)) { mark("tailscale"); if (!tailscaleBegin()) { problem = "no memory"; say("no memory"); delay(3000); toMenu(); } mark("ts started"); }
+    if (wifiUp && !ml && !closed && now - joined > 2000 && (v.kb.link == LINK_READY || now - joined > 15000)) { mark("tailscale"); if (!tailscaleBegin()) { problem = "no memory"; say("no memory"); delay(3000); toMenu(); } mark("ts started"); }
     v.online = ml && microlink_is_connected(ml); if (v.online != wasOnline) mark(v.online ? "ts online" : "ts lost"); wasOnline = v.online;
     if (v.online && first) { first = false; talk = true; }                       // the chat opens by itself, once
     if (now - noted > 10000) { noted = now; Mem m = memory(); if (m.low != last.low) mark(stage); last = m; }
@@ -248,7 +254,8 @@ void vpnRun(OledScreen& screen) {
       } else if (v.qrSize) { v.qrSize = 0; v.qr.clear(); shown.clear(); }
       xSemaphoreTake(lock, portMAX_DELAY); v.answer = answer; int count = answers; xSemaphoreGive(lock);
       if (count != told) { told = count; if (talk) chat.add(Chat::NOTE, v.answer); }
-      if (talk && !v.qrSize && v.kb.link != LINK_PASSKEY) chat.draw(screen, v.online ? "" : v.state, v.input, !relay.empty(), now); else drawVpn(screen, v, now);
+      if (closed && v.kb.link != LINK_PASSKEY) { screen.clear(); gate.draw(board, screen, now); }
+      else if (talk && !v.qrSize && v.kb.link != LINK_PASSKEY) chat.draw(screen, v.online ? "" : v.state, v.input, !relay.empty(), now); else drawVpn(screen, v, now);
       screen.show();
     }
     delay(10);

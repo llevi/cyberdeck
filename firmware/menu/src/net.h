@@ -16,5 +16,6 @@ void filesServer(const std::string& url, const std::string& user, const std::str
 void filesStart(const FileJob& job);
 void filesTake(DavList& list, std::string& text);
 void filesAck();
+void filesUnlock();                   // the passphrase lock was opened or closed: read the password again
 void filesStop();
 void netConfirm();            // call when this firmware works: keeps it after an update

@@ -10,6 +10,7 @@
 #include "net.h"
 #include "oled.h"
 #include "vpn.h"
+#include "lock.h"
 #include "storage.h"
 #include "core/deck.h"
 #include "oled_screen.h"
@@ -44,6 +45,12 @@ class HeltecBoard : public Board {
   void sdrCheck() override { netStart(false, true); }
   void sdrInstall() override { netStart(true, true); }
   std::string startSdr() override { return sdrStart(); }
+  LockInfo lock() override { return lockInfo(); }
+  bool lockTry(const std::string& p) override { return ::lockTry(p); }
+  bool lockMake(const std::string& p) override { return ::lockMake(p); }
+  void lockWork() override { ::lockWork(); filesUnlock(); }
+  void lockClose() override { ::lockClose(); filesUnlock(); }
+  void lockForget() override { ::lockForget(); filesUnlock(); }
   FilesInfo files() override { return ::filesInfo(); }
   void filesServer(const std::string& u, const std::string& n, const std::string& p) override { ::filesServer(u, n, p); }
   void filesStart(const FileJob& j) override { ::filesStart(j); }
@@ -113,7 +120,7 @@ class HeltecBoard : public Board {
 static HeltecBoard board;
 static OledScreen screen(&oled);
 static Deck deck(board);
-static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp; static SdrApp sdrApp; static AvrApp avrApp; static FilesApp filesApp;
+static NotesApp notesApp; static WifiApp wifiApp; static BluetoothApp btApp; static LoraApp loraApp; static SnakeApp snakeApp; static KeyboardApp keyboardApp; static UpdateApp updateApp; static VpnApp vpnApp; static SdrApp sdrApp; static AvrApp avrApp; static FilesApp filesApp; static LockApp lockApp;
 static Repeater repeater;
 static bool caps = false;
 
@@ -170,12 +177,13 @@ void setup() {
   Serial.println("\n=== Deck " DECK_VERSION " ===\nCommand: notes (prints all notes)");
   oledBegin();
   screen.clear(); screen.center(28, "Starting..."); screen.show();
-  if (vpnWanted()) vpnRun(screen);                          // never comes back: leaving it is a restart
+  lockScrub(); lockBegin();
+  if (vpnWanted()) vpnRun(screen, board);                          // never comes back: leaving it is a restart
   storageBegin();
   netBegin();
   bleBegin();
   deck.add(&notesApp); deck.add(&wifiApp); deck.add(&btApp); deck.add(&loraApp); deck.add(&snakeApp); deck.add(&vpnApp); deck.add(&sdrApp); deck.add(&filesApp);
-  deck.add(&updateApp, true); deck.add(&keyboardApp, true); deck.add(&avrApp, true);
+  deck.add(&updateApp, true); deck.add(&keyboardApp, true); deck.add(&avrApp, true); deck.add(&lockApp, true); deck.guard(&lockApp);
   deck.start(millis(), board.keyboard().known ? nullptr : &keyboardApp);
   Serial.printf("Free memory: %u bytes\n", (unsigned)ESP.getFreeHeap());
 }

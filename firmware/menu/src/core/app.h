@@ -41,6 +41,9 @@ enum FileState { FILE_IDLE, FILE_JOIN, FILE_WORK, FILE_DONE, FILE_EXISTS, FILE_E
 struct FilesInfo { FileState state = FILE_IDLE; std::string problem, url, user; unsigned freeK = 0, lowK = 0; };      // KB of memory: free with the connection open, and the lowest
 struct FileJob { enum Op { LIST, GET, PUT } op = LIST; std::string path, text; bool force = false; };      // force: replace a file that is there
 
+// The passphrase lock. on: there is a passphrase; open: typed in since the start; wait: seconds until the next try; percent < 0: nothing runs.
+struct LockInfo { bool on = false, open = false, good = false; int percent = -1; uint32_t wait = 0; };
+
 // Everything an app wants from the board. The PC test has its own version.
 class Board {
  public:
@@ -64,6 +67,12 @@ class Board {
   virtual void sdrCheck() = 0;                                 // like netCheck and netInstall, but for the SDR program
   virtual void sdrInstall() = 0;
   virtual std::string startSdr() = 0;                          // restarts into the SDR, or says why not
+  virtual LockInfo lock() = 0;
+  virtual bool lockTry(const std::string& pass) = 0;           // starts; then lockWork until percent < 0, "good" says if it was right
+  virtual bool lockMake(const std::string& pass) = 0;          // the same; restart after it
+  virtual void lockWork() = 0;
+  virtual void lockClose() = 0;
+  virtual void lockForget() = 0;
   virtual FilesInfo files() = 0;
   virtual void filesServer(const std::string& url, const std::string& user, const std::string& password) = 0;    // saves it
   virtual void filesStart(const FileJob& job) = 0;
@@ -97,6 +106,7 @@ class App {
  public:
   virtual ~App() {}
   virtual const char* name() const = 0;
+  virtual bool secret() const { return false; }                 // needs the passphrase, if there is one
   virtual void begin(Board&, uint32_t) {}
   virtual void end(Board&) {}
   virtual bool key(Board&, const Key&, uint32_t) { return false; }  // false: not used, so Esc leaves the app

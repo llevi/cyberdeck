@@ -9,6 +9,7 @@
 #include <esp_ota_ops.h>
 #include <mbedtls/sha256.h>
 #include "core/update.h"
+#include "lock.h"
 #include "core/version.h"
 
 // From ESP-IDF; an Arduino library has another file with the name of its header.
@@ -205,9 +206,11 @@ static const char* filesSession() {
     filesList = std::move(list); filesText = std::move(text); filesNow.problem = p ? p : ""; filesNow.state = p ? FILE_ERROR : exists ? FILE_EXISTS : FILE_DONE;
   }
 }
+void filesUnlock() { if (!mutex || lockInfo().percent >= 0) return; std::string p = secretLoad("files", "pass"); Lock l; filesPass = p; }
 FilesInfo filesInfo() { Lock l; return filesNow; }
 void filesServer(const std::string& u, const std::string& n, const std::string& w) {
-  Preferences p; if (p.begin("files")) { p.clear(); p.putString("url", u.c_str()); p.putString("user", n.c_str()); p.putString("pass", w.c_str()); p.end(); }
+  Preferences p; if (p.begin("files")) { p.clear(); p.putString("url", u.c_str()); p.putString("user", n.c_str()); p.end(); }
+  secretSave("files", "pass", w);
   Lock l; filesNow.url = u; filesNow.user = n; filesPass = w;
 }
 void filesStart(const FileJob& j) {
@@ -249,7 +252,8 @@ void netBegin() {
   wake = xSemaphoreCreateBinary();
   Preferences p;
   if (p.begin("net", true)) { info.ssid = p.getString("ssid", "").c_str(); password = p.getString("pass", "").c_str(); p.end(); }
-  if (p.begin("files", true)) { filesNow.url = p.getString("url", "").c_str(); filesNow.user = p.getString("user", "").c_str(); filesPass = p.getString("pass", "").c_str(); p.end(); }
+  if (p.begin("files", true)) { filesNow.url = p.getString("url", "").c_str(); filesNow.user = p.getString("user", "").c_str(); p.end(); }
+  filesPass = secretLoad("files", "pass");
   xTaskCreatePinnedToCore(netTask, "net", 12288, nullptr, 1, nullptr, 1);
 }
 NetInfo netInfo() { Lock l; return info; }

@@ -14,7 +14,7 @@ struct Sem { std::mutex m; std::condition_variable c; bool on = false; } sem; st
 #define pdMS_TO_TICKS(x) (x)
 static bool xSemaphoreTake(Sem* s, uint32_t ms) { std::unique_lock<std::mutex> l(s->m); auto ok = [&] { return s->on; }; if (ms == portMAX_DELAY) s->c.wait(l, ok); else if (!s->c.wait_for(l, microseconds((uint64_t)ms * 50), ok)) return false; s->on = false; return true; }
 static void xSemaphoreGive(Sem* s) { { std::lock_guard<std::mutex> l(s->m); s->on = true; } s->c.notify_one(); }
-static std::recursive_mutex mutex_; struct Lock { Lock() { mutex_.lock(); } ~Lock() { mutex_.unlock(); } };
+static std::recursive_mutex mutex_; static void* mutex = &mutex_; struct Lock { Lock() { mutex_.lock(); } ~Lock() { mutex_.unlock(); } };
 static NetInfo info; static std::string newSsid, newPassword; static bool install = false, forSdr = false; static volatile bool busy = false, wanted = false, stop = false;
 static std::atomic<bool> online{false}, joinFails{false}; static std::atomic<int> checksDone{0};
 enum { WL_CONNECTED, WL_LOST, WIFI_OFF };
@@ -29,6 +29,7 @@ static const char* check(bool) { for (int i = 0; i < 10; i++) { if (stop) return
 #define MALLOC_CAP_8BIT 2
 static uint32_t heap_caps_get_free_size(uint32_t) { return 90000; } static uint32_t heap_caps_get_minimum_free_size(uint32_t) { return 60000; } static void heap_caps_monitor_local_minimum_free_size_start() {} static void heap_caps_monitor_local_minimum_free_size_stop() {}
 static int esp_crt_bundle_attach(void*) { return 0; }
+static LockInfo lockInfo() { return LockInfo(); } static std::string secretLoad(const char*, const char*) { return ""; } static bool secretSave(const char*, const char*, const std::string&) { return true; }
 #include "session_part.h"
 #define CHECK(x) do { if (!(x)) { printf("FAILED line %d: %s\n", __LINE__, #x); fflush(stdout); _exit(1); } n++; } while (0)
 static int n = 0;

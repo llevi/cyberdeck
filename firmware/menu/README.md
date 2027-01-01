@@ -5,7 +5,7 @@ Bluetooth scan, LoRa playground, Snake, updates over Wi-Fi, a VPN mode (Tailscal
 
 ## Install with USB (once for every board)
 1. Open https://espressif.github.io/esptool-js/ in Chrome or Edge. Baudrate 460800, Connect.
-2. Flash Address `0x0`, file `deck-menu-1.14-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
+2. Flash Address `0x0`, file `deck-menu-1.15-usb-0x0.bin` (not the file from `ota/`), Program. Do not use "Erase Flash".
 3. Press RST.
 
 This file keeps the notes, but erases the keyboard pairing and the saved Wi-Fi network. Later versions come over Wi-Fi.
@@ -61,7 +61,7 @@ that is still young. Tailscale Inc. has nothing to do with this project.
 3. The screen shows the address in the tailnet, the devices (`direct`, or through a `relay`) and the free memory in KB.
 4. Esc or a long press on PRG restarts into the menu. After a crash or a power loss the deck starts in the menu too.
 
-- The login (node key) is saved on the board **without encryption**: a person with the board can use it. Limit what
+- The login (node key) is saved on the board **without encryption**, unless you make a passphrase (see below): a person with the board can use it. Limit what
   `cyberdeck` may reach with an access rule in the Tailscale admin console, and remove it there if you lose the board.
 - Subnet routes of your other devices work (private IPv4 networks, up to 3 for each device): `routes` shows them. Nothing is
   written in the code: Tailscale sends them, and your access rules must allow them. No exit nodes and no names behind a subnet router.
@@ -91,10 +91,10 @@ the SDR over USB, press RST instead.
   the pairing, Wi-Fi and the logins, because nothing is written at 0x9000 (settings) and 0x670000 (notes):
 
       esptool --chip esp32s3 --baud 460800 write-flash 0x0 deck-1.12-bootloader.bin 0x8000 deck-1.12-partitions.bin \
-        0xe000 deck-menu-1.14-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
+        0xe000 deck-menu-1.15-usb-0xe000.bin 0x510000 esp-sdr-1.0-deck-0x510000.bin
 
 - Without the new layout everything else works; the SDR page then says "No place for the SDR".
-- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.14-usb-0x0.bin` at 0x0;
+- Repair: write the same four parts again. The menu does not start after that? Use `deck-menu-1.15-usb-0x0.bin` at 0x0;
   this deletes pairing, Wi-Fi and logins, but not the notes.
 - "Check for update" on the SDR page gets a newer SDR over Wi-Fi (`ota/sdr.json`).
 
@@ -114,12 +114,28 @@ the SDR over USB, press RST instead.
 
 - With `https://` the certificate of the server is checked. The deck has no clock, so it does not notice an expired certificate.
 - `http://` works too, but **without encryption**: only for your own network.
-- The password is saved on the board without encryption. Use a user of its own that sees only one folder.
+- The password is saved on the board without encryption, unless you make a passphrase (see below). Use a user of its own that sees only one folder.
 - Every step makes a new connection, so it can take a few seconds. A folder shows 150 entries at most. Wi-Fi goes off when you leave.
 - The first page of Files shows the free memory of the last connection in KB.
 - It does not work in the VPN mode.
 
-Tested on a PC against a real server (rclone); not yet on a real deck.
+Works on a real deck with an HTTPS storage box (2027-01-01).
+
+## Passphrase
+**Settings > Passphrase** locks the Tailscale login, the chat token and the password of Files. What is already saved is locked too:
+nothing has to be typed again. The deck asks only when you open Files, or start the VPN mode with the AI chat. Files then stays open until
+the next restart, or **Lock now**. Notes, Wi-Fi and updates work without it.
+
+- The secrets are encrypted (AES-256-GCM). The key comes from the passphrase with PBKDF2, about 1.5 seconds for one try on the deck.
+- A person who copies the flash memory can guess on a fast computer, without the waiting times. So **a short PIN does not help much there**:
+  three or four random words are good.
+- After 3 wrong tries you wait 30 seconds, then longer, up to one hour. A restart does not make it shorter.
+- After you make or change it, the deck restarts and writes its settings memory new, so the old values are really gone. Keep the power on.
+- Forgotten? **Forget all secrets** deletes them and the passphrase. The notes, the keyboard and Wi-Fi stay. Nobody can get them back.
+- Not locked: the notes, the Wi-Fi password, server addresses and user names.
+- With a passphrase, do not go back to a version before 1.15: it can't read the locked values, and makes a new Tailscale login.
+
+Tested on a PC; not yet on a real deck.
 
 ## ATtiny85 programmer
 **Settings > ATtiny85** writes small programs to an ATtiny85 chip and checks every byte. The blink test works on a real chip (2026-12-31).

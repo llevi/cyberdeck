@@ -56,5 +56,5 @@ sub('src/ml_coord.c',[
  ('                if (fr == -2) {\n','                if (0) {   /* cyberdeck: the streaming fetch is not adapted; Tailscale itself does not need it */\n')])
 sub('include/microlink_internal.h',[('#define ML_MAX_DERP_REGIONS     32','#define ML_MAX_DERP_REGIONS     6 /* cyberdeck: was 32 */'),('#define ML_WG_RX_QUEUE_DEPTH    64','#define ML_WG_RX_QUEUE_DEPTH    24 /* cyberdeck: was 64 */'),('#define ML_PEER_UPDATE_QUEUE_DEPTH 400','#define ML_PEER_UPDATE_QUEUE_DEPTH 64 /* cyberdeck: was 400 */')])
 E
-cp "$HERE/patches/ml_accept.h" app/components/microlink/include/; python3 -I "$HERE/patches/accept_routes.py" app/components/microlink
+cp "$HERE/patches/ml_accept.h" app/components/microlink/include/; python3 -I "$HERE/patches/accept_routes.py" app/components/microlink; python3 -I "$HERE/patches/key_guard.py" app/components/microlink
 echo "ready: $B/app"

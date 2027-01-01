@@ -134,6 +134,10 @@ struct FakeBoard : Board {
     if (fj.op == FileJob::GET) ft = disk[fj.path]; else if (fj.op == FileJob::PUT) { if (!fj.force && disk.count(fj.path)) fi.state = FILE_EXISTS; else disk[fj.path] = fj.text; }
     else for (auto& f : disk) if (f.first.size() > fj.path.size() && !f.first.compare(0, fj.path.size(), fj.path)) { std::string r = f.first.substr(fj.path.size()); size_t p = r.find('/'); if (p != std::string::npos && p + 1 != r.size()) continue; DavEntry e; e.dir = p != std::string::npos; e.name = r.substr(0, p); e.size = f.second.size(); fl.items.push_back(e); }
   }
+  LockInfo lk; std::string lockPass, lockTyped; int lockLeft = 0; bool lockMaking = false, lockBad = false; int forgets = 0;      // a small lock
+  LockInfo lock() override { return lk; } bool lockTry(const std::string& p) override { if (lockBad) return false; lockTyped = p; lockMaking = false; lockLeft = 3; lk.percent = 0; lk.good = false; return true; } bool lockMake(const std::string& p) override { if (lockBad || (lk.on && !lk.open)) return false; lockTyped = p; lockMaking = true; lockLeft = 3; lk.percent = 0; lk.good = false; return true; }
+  void lockWork() override { if (lk.percent < 0) return; lk.percent += 33; if (--lockLeft) return; lk.percent = -1; if (lockMaking) { lockPass = lockTyped; lk.on = lk.open = lk.good = true; } else if ((lk.good = lockTyped == lockPass)) lk.open = true; }
+  void lockClose() override { lk.open = false; } void lockForget() override { lk = LockInfo(); forgets++; }
   bool storageOk() override { return storageReady(); }
   std::vector<NoteInfo> notes() override { return storageNotes(); }
   bool loadNote(int id, std::string& t) override { return storageLoad(id, t); }
@@ -169,7 +173,7 @@ struct BigScreen : Screen {
 };
 
 static u8g2_t g; static uint32_t now = 1000;
-static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn; static SdrApp sdrApp; static AvrApp avrApp; static FilesApp filesApp;
+static FakeBoard b; static NotesApp notes; static WifiApp wifi; static BluetoothApp bt; static LoraApp lora; static SnakeApp snake; static KeyboardApp kbApp; static UpdateApp upd; static VpnApp vpn; static SdrApp sdrApp; static AvrApp avrApp; static FilesApp filesApp; static LockApp lockApp;
 static Deck* d; static OledScreen* s; static BigScreen big(320, 240);
 static void shot(const char* name, bool both = true) {
   if (both) { d->draw(big, now); CHECK(big.bad == 0); }
@@ -467,6 +471,20 @@ static void chatTest() {
   c.add(Chat::NOTE, relayProblem(429)); in = std::string(500, 'w'); pic("9h-chat-limit");
   for (int i = 0; i < 40; i++) c.add(Chat::AI, std::string(i * 131, 'y')); size_t sum = 0; for (auto& m : c.msgs) sum += m.text.size(); CHECK(c.msgs.size() <= 12 && sum <= 6000); pic("9i-chat-full"); c.add(Chat::AI, ""); CHECK(c.msgs.back().text == "(empty)");
 }
+static void lockOpen() { d->toMenu(); press(0x1E, '9'); press(0x1E, '4'); CHECK(d->current() == &lockApp && lockApp.page == LockApp::HOME); }
+static void lockTest() {
+  b.kb.link = LINK_READY; b.lk = LockInfo(); b.ni = NetInfo(); auto work = [&] { for (int i = 0; i < 4; i++) { now += 100; d->tick(now); } }; int re = b.restarts;
+  menuOpen('f'); CHECK(d->current() == &filesApp); lockOpen(); shot("f0-lock-off"); press(KEY_ENTER); CHECK(lockApp.page == LockApp::NEW); press(KEY_ENTER); CHECK(lockApp.page == LockApp::NEW); type("ab"); shot("f1-lock-short"); type("c defgh ijkl mnop qrst uvwx"); shot("f2-lock-long"); press(KEY_ENTER); CHECK(lockApp.page == LockApp::AGAIN && lockApp.in.empty()); shot("f3-lock-again"); type("x\n"); CHECK(lockApp.page == LockApp::NEW && !b.lk.on); shot("f4-lock-differ");
+  type("milk\nmilk"); press(KEY_ENTER, 0, true); CHECK(lockApp.page == LockApp::AGAIN); press(KEY_ENTER); CHECK(lockApp.page == LockApp::WORK && lockApp.in.empty()); shot("f5-lock-work"); press(KEY_ESC); CHECK(lockApp.page == LockApp::WORK); work(); CHECK(b.lk.on && b.lockPass == "milk" && lockApp.page == LockApp::RESTART && b.restarts == re); shot("f6-lock-done"); now += 1600; d->tick(now); CHECK(b.restarts == re + 1);
+  // after the restart: only Files asks
+  b.lk.open = false; for (char c : {'1', '2', '5', '7', '8', '9'}) { menuOpen(c); CHECK(d->current() && d->current() != &lockApp); } menuOpen('f'); CHECK(d->current() == &lockApp && lockApp.page == LockApp::ASK); shot("f7-lock-ask"); type("mil"); shot("f8-lock-typing"); press(KEY_ENTER); work(); CHECK(d->current() == &lockApp && lockApp.page == LockApp::ASK && lockApp.in.empty() && !b.lk.open); shot("f9-lock-wrong");
+  b.lk.wait = 30; shot("fa-lock-wait"); type("milk\n"); CHECK(lockApp.page == LockApp::ASK && !b.lk.open); b.lk.wait = 1800; shot("fb-lock-wait-min"); b.lk.wait = 0; press(KEY_ESC); CHECK(!d->current() && lockApp.in.empty()); menuOpen('f'); CHECK(lockApp.in.empty()); type("milk\n"); work(); CHECK(d->current() == &filesApp && b.lk.open); press(KEY_ESC); CHECK(!d->current()); menuOpen('f'); CHECK(d->current() == &filesApp);
+  // change: the old one first, also while open
+  lockOpen(); shot("fc-lock-on"); press(KEY_ENTER); CHECK(lockApp.page == LockApp::ASK); shot("fd-lock-old"); type("no\n"); work(); CHECK(lockApp.page == LockApp::ASK); type("milk\n"); work(); CHECK(lockApp.page == LockApp::NEW); type("tea\ntea\n"); work(); CHECK(b.lockPass == "tea" && lockApp.page == LockApp::RESTART); now += 1600; d->tick(now);
+  b.lockBad = true; lockOpen(); press(KEY_ENTER); type("tea\n"); CHECK(lockApp.page == LockApp::ASK && lockApp.in.empty()); b.lockBad = false;
+  lockOpen(); press(KEY_DOWN); press(KEY_ENTER); CHECK(!b.lk.open && lockApp.page == LockApp::MESSAGE); shot("fe-locked"); press(KEY_ENTER); press(KEY_END); press(KEY_ENTER); CHECK(lockApp.page == LockApp::FORGET && !b.forgets); shot("ff-forget"); press(KEY_ESC); CHECK(!b.forgets); press(KEY_ENTER); d->button(Button::LONG, now); CHECK(!b.forgets); press(KEY_ENTER); press(KEY_ENTER); CHECK(b.forgets == 1 && !b.lk.on && lockApp.page == LockApp::RESTART); now += 1600; d->tick(now); CHECK(b.restarts == re + 3); menuOpen('f'); CHECK(d->current() == &filesApp);
+  b.lk.on = true; b.kb.link = LINK_SEARCH; menuOpen('f'); shot("fg-lock-no-keyboard"); d->button(Button::LONG, now); CHECK(!d->current()); b.kb.link = LINK_READY; b.lk = LockInfo(); d->toMenu();
+}
 static void filesTest() {
   LittleFS.mountable = true; storageBegin(); for (auto& x : b.notes()) b.deleteNote(x.id); b.kb.link = LINK_READY; b.ni = NetInfo(); int id = 0; CHECK(b.saveNote(id, "Shopping: milk?\nbread"));
   auto done = [&](const char* bad = nullptr) { b.filesWork(bad); d->tick(now); }; auto find = [&](const char* n) { press(KEY_HOME); for (size_t i = 0; i < filesApp.files.items.size(); i++) if (filesApp.files.items[i].name == n) { for (size_t j = 0; j <= i; j++) press(KEY_DOWN); return true; } return false; };
@@ -503,7 +521,7 @@ int main() {
   u8g2_Setup_ssd1306_i2c_128x64_noname_f(&g, U8G2_R0, u8x8_byte_empty, u8x8_dummy_cb);
   OledScreen os(&g); s = &os; Deck deck(b); d = &deck;
   storageTest(); wrapTest(); updateTest(); buttonTest(); loraCoreTest();
-  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&vpn, (App*)&sdrApp, (App*)&filesApp}) d->add(a); for (App* a : {(App*)&upd, (App*)&kbApp, (App*)&avrApp}) d->add(a, true);
+  for (App* a : {(App*)&notes, (App*)&wifi, (App*)&bt, (App*)&lora, (App*)&snake, (App*)&vpn, (App*)&sdrApp, (App*)&filesApp}) d->add(a); for (App* a : {(App*)&upd, (App*)&kbApp, (App*)&avrApp, (App*)&lockApp}) d->add(a, true); d->guard(&lockApp);
   // first start, pairing
   d->start(now, &kbApp); shot("01-first-start");
   b.kb.link = LINK_PASSKEY; b.kb.passkey = 4711; d->tick(now); shot("02-passkey");
@@ -567,7 +585,7 @@ int main() {
   updateAppTest(); loraAppTest(); oneButtonTest();
   // storage error page
   LittleFS.mountable = false; memcpy(flashStart + 8, "littlefs", 8); storageBegin(); menuOpen('1'); shot("27-storage-error"); press(KEY_ENTER); press(0x11, 'n'); type("abc"); CHECK(!notes.editing);
-  filesTest();
+  filesTest(); lockTest();
   // random keys everywhere
   LittleFS.mountable = true; storageBegin(); srand(9); b.nets = {net("A", -50, 1, "open", 1), net("B", -60, 2, "WPA2", 2)}; b.devs = {x};
   uint8_t some[] = {KEY_ENTER, KEY_ESC, KEY_BACK, KEY_TAB, KEY_SPACE, KEY_HOME, KEY_PGUP, KEY_DEL, KEY_END, KEY_PGDN, KEY_RIGHT, KEY_LEFT, KEY_DOWN, KEY_UP};

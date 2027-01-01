@@ -11,6 +11,7 @@
 #include "app_sdr.h"
 #include "app_avr.h"
 #include "app_files.h"
+#include "app_lock.h"
 
 class KeyboardApp : public App {
  public:
@@ -53,6 +54,7 @@ class Deck {
   explicit Deck(Board& board) : b(board) {}
   void add(App* a, bool setting = false) { (setting ? settings : apps).push_back(a); }      // setting: in the Settings submenu
   void start(uint32_t now, App* first = nullptr) { if (first) { open(first, now); untilReady = true; } }
+  void guard(LockApp* l) { lock = l; }
   App* current() const { return app; }
   void toMenu() { close(); inSettings = false; }
 
@@ -105,6 +107,7 @@ class Deck {
     wasReady = ready;
     if (untilReady && b.keyboard().link == LINK_READY) toMenu();       // first start: menu as soon as it works
     if (app) app->tick(b, now);
+    if (lock && app == lock && lock->passed) { App* a = lock->next; close(); open(a, now); }
   }
   void draw(Screen& s, uint32_t now) {
     s.clear();
@@ -143,7 +146,11 @@ class Deck {
   int count() const { return apps.size() + !settings.empty(); }       // "Settings" is the last line
   void close() { if (app) { app->end(b); app = nullptr; } untilReady = false; }
   void choose(uint32_t now) { if (menu.sel < (int)apps.size()) open(apps[menu.sel], now); else { inSettings = true; sub = List(); } }
-  void open(App* a, uint32_t now) { app = a; a->begin(b, now); }
+  void open(App* a, uint32_t now) {
+    if (lock && a->secret() && b.lock().on && !b.lock().open) { lock->ask(a); a = lock; }
+    app = a; a->begin(b, now);
+  }
+  LockApp* lock = nullptr;
   void pad(uint8_t code, uint32_t now) { Key k; k.code = code; k.pad = true; key(k, now); }
 };
 

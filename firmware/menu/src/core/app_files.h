@@ -8,6 +8,7 @@ class FilesApp : public App {
   enum Page { HOME, SETUP, FOLDER, WAIT, VIEW, KEEP, PICK, NAME, REPLACE, MESSAGE };
   static constexpr size_t MAX_VIEW = 16000;
   const char* name() const override { return "Files"; }
+  bool secret() const override { return true; }
   void begin(Board&, uint32_t) override { page = HOME; home = List(); wipe(); }
   void end(Board& b) override { b.filesStop(); wipe(); }
 

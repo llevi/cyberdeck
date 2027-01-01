@@ -4,7 +4,8 @@
 |---|---|---|
 | Menu | Up / Down, Enter, or 1-9 | choose and open |
 | Everywhere | Esc | go back |
-| Settings | Enter, or 1-3 | Update, Keyboard, ATtiny85 |
+| Settings | Enter, or 1-4 | Update, Keyboard, ATtiny85, Passphrase |
+| Passphrase | text, then Enter / Esc | open, next / back |
 | Notes list | Enter / N / D / P | open / new / delete / print all notes to USB |
 | Writing a note | type, arrows, Backspace, Delete, Home, End | edit |
 | Writing a note | Esc | save and close |
